@@ -1,0 +1,47 @@
+{
+  "name": "crisys-fullstack",
+  "version": "2.4.0",
+  "description": "CRISYS - Criminal Recognition and Identification System: Fullstack Forensic AI Composite Workstation",
+  "main": "server/index.js",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sayan6823/CRISYS.git"
+  },
+  "keywords": [
+    "forensic-ai",
+    "criminal-identification",
+    "composite-sketch",
+    "agentic-ai",
+    "stable-diffusion",
+    "opencv",
+    "express",
+    "react",
+    "sqlite"
+  ],
+  "scripts": {
+    "dev:server": "node server/index.js",
+    "dev:client": "vite",
+    "build": "vite build",
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.9",
+    "vite": "^6.2.0"
+  }
+}

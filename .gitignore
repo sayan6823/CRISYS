@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+data/crisys.db
+data/crisys.db-*
+storage/generated/
+storage/registry/
+storage/samples/
+*.log
