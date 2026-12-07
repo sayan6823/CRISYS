@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
@@ -12,101 +13,275 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(STORAGE_DIR, { recursive: true });
 fs.mkdirSync(REGISTRY_DIR, { recursive: true });
 
-const DB_PATH = path.join(DATA_DIR, 'crisys.db');
-export const db = new DatabaseSync(DB_PATH);
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const isPostgres = Boolean(DATABASE_URL);
 
-// Enable WAL and foreign keys for reliable persistence
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
+function toPgSql(sql) {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
 
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    salt TEXT NOT NULL,
-    full_name TEXT NOT NULL,
-    rank TEXT NOT NULL DEFAULT 'Senior Forensic Analyst',
-    badge_id TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'analyst',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+let sqliteConn = null;
+let pgPool = null;
 
-  CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL,
-    expires_at TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
+if (isPostgres) {
+  const isLocalPg = /localhost|127\.0\.0\.1/.test(DATABASE_URL);
+  pgPool = new pg.Pool({
+    connectionString: DATABASE_URL,
+    ssl: isLocalPg ? false : { rejectUnauthorized: false }
+  });
+} else {
+  const DB_PATH = path.join(DATA_DIR, 'crisys.db');
+  sqliteConn = new DatabaseSync(DB_PATH);
+  sqliteConn.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+}
 
-  CREATE TABLE IF NOT EXISTS chats (
-    id TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL,
-    case_code TEXT NOT NULL,
-    title TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'ACTIVE',
-    active_attributes_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
+export const db = {
+  isPostgres,
+  modeLabel: isPostgres ? 'Cloud PostgreSQL (Persistent)' : 'Local SQLite',
 
-  CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    chat_id TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
-    content TEXT NOT NULL,
-    attributes_json TEXT NOT NULL DEFAULT '{}',
-    condensed_prompt TEXT DEFAULT '',
-    agent_trace_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-  );
+  async get(sql, ...params) {
+    if (isPostgres) {
+      const res = await pgPool.query(toPgSql(sql), params);
+      return res.rows[0] || undefined;
+    }
+    return sqliteConn.prepare(sql).get(...params);
+  },
 
-  CREATE TABLE IF NOT EXISTS generated_images (
-    id TEXT PRIMARY KEY,
-    message_id TEXT NOT NULL,
-    chat_id TEXT NOT NULL,
-    file_name TEXT NOT NULL,
-    engine TEXT NOT NULL,
-    model_label TEXT NOT NULL,
-    seed INTEGER NOT NULL,
-    prompt_used TEXT NOT NULL,
-    sketch_mode TEXT NOT NULL DEFAULT 'graphite_pencil',
-    latency_ms INTEGER NOT NULL DEFAULT 0,
-    is_retry_of TEXT DEFAULT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
-    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-  );
+  async all(sql, ...params) {
+    if (isPostgres) {
+      const res = await pgPool.query(toPgSql(sql), params);
+      return res.rows;
+    }
+    return sqliteConn.prepare(sql).all(...params);
+  },
 
-  CREATE TABLE IF NOT EXISTS suspect_registry (
-    id TEXT PRIMARY KEY,
-    record_code TEXT NOT NULL UNIQUE,
-    full_name TEXT NOT NULL,
-    alias TEXT NOT NULL,
-    age INTEGER NOT NULL,
-    gender TEXT NOT NULL,
-    status TEXT NOT NULL,
-    charges TEXT NOT NULL,
-    attributes_json TEXT NOT NULL,
-    sketch_file TEXT NOT NULL,
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
+  async run(sql, ...params) {
+    if (isPostgres) {
+      const res = await pgPool.query(toPgSql(sql), params);
+      return { changes: res.rowCount };
+    }
+    const info = sqliteConn.prepare(sql).run(...params);
+    return { changes: info.changes, lastInsertRowid: info.lastInsertRowid };
+  },
 
-  CREATE TABLE IF NOT EXISTS app_settings (
-    user_id INTEGER PRIMARY KEY,
-    preferred_engine TEXT NOT NULL DEFAULT 'auto',
-    apply_pencil_filter INTEGER NOT NULL DEFAULT 1,
-    hf_token TEXT NOT NULL DEFAULT '',
-    openai_key TEXT NOT NULL DEFAULT '',
-    gemini_key TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-`);
+  async init() {
+    if (isPostgres) {
+      await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS users (
+          id SERIAL PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          salt TEXT NOT NULL,
+          full_name TEXT NOT NULL,
+          rank TEXT NOT NULL DEFAULT 'Senior Forensic Analyst',
+          badge_id TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'analyst',
+          created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+          token TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS chats (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          case_code TEXT NOT NULL,
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          active_attributes_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY,
+          chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+          role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+          content TEXT NOT NULL,
+          attributes_json TEXT NOT NULL DEFAULT '{}',
+          condensed_prompt TEXT DEFAULT '',
+          agent_trace_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS generated_images (
+          id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+          file_name TEXT NOT NULL,
+          engine TEXT NOT NULL,
+          model_label TEXT NOT NULL,
+          seed INTEGER NOT NULL,
+          prompt_used TEXT NOT NULL,
+          sketch_mode TEXT NOT NULL DEFAULT 'graphite_pencil',
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          is_retry_of TEXT DEFAULT NULL,
+          image_data BYTEA,
+          created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS suspect_registry (
+          id TEXT PRIMARY KEY,
+          record_code TEXT NOT NULL UNIQUE,
+          full_name TEXT NOT NULL,
+          alias TEXT NOT NULL,
+          age INTEGER NOT NULL,
+          gender TEXT NOT NULL,
+          status TEXT NOT NULL,
+          charges TEXT NOT NULL,
+          attributes_json TEXT NOT NULL,
+          sketch_file TEXT NOT NULL,
+          sketch_data BYTEA,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          preferred_engine TEXT NOT NULL DEFAULT 'auto',
+          apply_pencil_filter INTEGER NOT NULL DEFAULT 1,
+          hf_token TEXT NOT NULL DEFAULT '',
+          openai_key TEXT NOT NULL DEFAULT '',
+          gemini_key TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        );
+      `);
+    } else {
+      sqliteConn.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          salt TEXT NOT NULL,
+          full_name TEXT NOT NULL,
+          rank TEXT NOT NULL DEFAULT 'Senior Forensic Analyst',
+          badge_id TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'analyst',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+          token TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL,
+          expires_at TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS chats (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL,
+          case_code TEXT NOT NULL,
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ACTIVE',
+          active_attributes_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY,
+          chat_id TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+          content TEXT NOT NULL,
+          attributes_json TEXT NOT NULL DEFAULT '{}',
+          condensed_prompt TEXT DEFAULT '',
+          agent_trace_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS generated_images (
+          id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL,
+          chat_id TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          engine TEXT NOT NULL,
+          model_label TEXT NOT NULL,
+          seed INTEGER NOT NULL,
+          prompt_used TEXT NOT NULL,
+          sketch_mode TEXT NOT NULL DEFAULT 'graphite_pencil',
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          is_retry_of TEXT DEFAULT NULL,
+          image_data BLOB,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+          FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS suspect_registry (
+          id TEXT PRIMARY KEY,
+          record_code TEXT NOT NULL UNIQUE,
+          full_name TEXT NOT NULL,
+          alias TEXT NOT NULL,
+          age INTEGER NOT NULL,
+          gender TEXT NOT NULL,
+          status TEXT NOT NULL,
+          charges TEXT NOT NULL,
+          attributes_json TEXT NOT NULL,
+          sketch_file TEXT NOT NULL,
+          sketch_data BLOB,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          user_id INTEGER PRIMARY KEY,
+          preferred_engine TEXT NOT NULL DEFAULT 'auto',
+          apply_pencil_filter INTEGER NOT NULL DEFAULT 1,
+          hf_token TEXT NOT NULL DEFAULT '',
+          openai_key TEXT NOT NULL DEFAULT '',
+          gemini_key TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+      `);
+
+      // Safe column migrations for existing local SQLite databases
+      const giCols = sqliteConn.prepare('PRAGMA table_info(generated_images)').all().map((c) => c.name);
+      if (!giCols.includes('image_data')) {
+        sqliteConn.exec('ALTER TABLE generated_images ADD COLUMN image_data BLOB;');
+      }
+      const srCols = sqliteConn.prepare('PRAGMA table_info(suspect_registry)').all().map((c) => c.name);
+      if (!srCols.includes('sketch_data')) {
+        sqliteConn.exec('ALTER TABLE suspect_registry ADD COLUMN sketch_data BLOB;');
+      }
+    }
+
+    // Seed default admin user (admin / password) if missing
+    const existingAdmin = await db.get('SELECT id FROM users WHERE username = ?', 'admin');
+    if (!existingAdmin) {
+      const { hash, salt } = hashPassword('password');
+      const now = new Date().toISOString();
+      await db.run(
+        `INSERT INTO users (username, password_hash, salt, full_name, rank, badge_id, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        'admin',
+        hash,
+        salt,
+        'Test Admin',
+        'Chief Forensic Composite Officer',
+        'CB-FOR-0101',
+        'administrator',
+        now
+      );
+      const adminRow = await db.get('SELECT id FROM users WHERE username = ?', 'admin');
+      await db.run(
+        `INSERT INTO app_settings (user_id, preferred_engine, apply_pencil_filter, updated_at)
+         VALUES (?, 'auto', 1, ?)
+         ON CONFLICT (user_id) DO NOTHING`,
+        adminRow.id,
+        now
+      );
+    }
+  }
+};
 
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -119,23 +294,6 @@ export function verifyPassword(password, salt, expectedHash) {
   const b = Buffer.from(expectedHash, 'hex');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
-}
-
-// Seed default admin user (admin / password) if missing
-const existingAdmin = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
-if (!existingAdmin) {
-  const { hash, salt } = hashPassword('password');
-  const info = db
-    .prepare(
-      `INSERT INTO users (username, password_hash, salt, full_name, rank, badge_id, role)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run('admin', hash, salt, 'Test Admin', 'Chief Forensic Composite Officer', 'CB-FOR-0101', 'administrator');
-
-  db.prepare(
-    `INSERT OR IGNORE INTO app_settings (user_id, preferred_engine, apply_pencil_filter)
-     VALUES (?, 'auto', 1)`
-  ).run(info.lastInsertRowid);
 }
 
 export const SYNTHETIC_SUSPECTS = [

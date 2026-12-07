@@ -11,3 +11,5 @@ services:
         value: 22.20.0
       - key: SESSION_SECRET
         generateValue: true
+      - key: DATABASE_URL
+        sync: false

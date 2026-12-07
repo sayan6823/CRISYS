@@ -559,7 +559,11 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                     <div className="bg-[#0F1F38] text-white rounded-md px-4 py-3 max-w-2xl shadow-xs">
                       <div className="text-[10px] font-mono text-[#94A3B8] uppercase mb-1 flex items-center justify-between gap-4">
                         <span>INVESTIGATOR INPUT</span>
-                        <span>{new Date(msg.created_at + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                        <span>
+                          {new Date(
+                            String(msg.created_at || '').endsWith('Z') ? msg.created_at : `${msg.created_at}Z`
+                          ).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
                       </div>
                       <p className="text-sm leading-relaxed">{msg.content}</p>
                     </div>

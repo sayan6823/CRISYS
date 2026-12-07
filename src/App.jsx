@@ -9,6 +9,7 @@ import SettingsView from './components/SettingsView.jsx';
 export default function App() {
   const [user, setUser] = useState(null);
   const [settings, setSettings] = useState(null);
+  const [storageInfo, setStorageInfo] = useState({ label: 'Local SQLite', isCloud: false });
   const [booting, setBooting] = useState(true);
   const [activeTab, setActiveTab] = useState('studio');
 
@@ -17,6 +18,9 @@ export default function App() {
       const data = await apiRequest('/api/auth/me');
       setUser(data.user);
       setSettings(data.settings);
+      if (data.storageMode) {
+        setStorageInfo({ label: data.storageMode, isCloud: Boolean(data.isPersistentCloud) });
+      }
     } catch {
       setUser(null);
       setSettings(null);
@@ -68,9 +72,13 @@ export default function App() {
     <div className="h-screen flex flex-col bg-[#F4F6F9] text-[#0F172A] overflow-hidden">
       {/* Official Classification Strip */}
       <div className="bg-[#091426] text-[#CBD5E1] text-[10px] font-mono tracking-wider px-4 py-1 flex items-center justify-between border-b border-[#1E293B] shrink-0">
-        <span className="text-[#FBBF24]">CRIME BRANCH FORENSIC PORTAL // PERSISTENT SQLITE CASE ARCHIVE</span>
+        <span className="text-[#FBBF24]">
+          CRIME BRANCH FORENSIC PORTAL // {storageInfo.label.toUpperCase()}
+        </span>
         <span className="hidden sm:inline text-[#94A3B8]">
-          OUTPUTS RETAINED IN DATABASE UNTIL CASE DELETION
+          {storageInfo.isCloud
+            ? 'CLOUD POSTGRES + BINARY BLOB STORAGE ACTIVE'
+            : 'LOCAL SQLITE ARCHIVE (SET DATABASE_URL FOR CLOUD PERSISTENCE)'}
         </span>
       </div>
 

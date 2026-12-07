@@ -99,9 +99,10 @@ This repository includes [`render.yaml`](./render.yaml) configured for Node 22.
 
 1. Sign in to [Render](https://render.com) with your GitHub account.
 2. Click the **Deploy to Render** button above (or create a **New Blueprint / Web Service** pointing to `https://github.com/sayan6823/CRISYS`).
-3. Render builds (`npm install && npm run build`) and starts (`npm start`) automatically.
-
-> Note: Render's free tier uses ephemeral local disk across container sleeps/redeploys. For permanent persistence across restarts in production, attach a persistent disk or external database.
+3. **Enable Permanent Cloud Storage (Free)**:
+   - Create a free PostgreSQL database on [Neon](https://neon.tech) (free forever tier) or [Supabase](https://supabase.com).
+   - Copy its `postgresql://...` connection string and add `DATABASE_URL` under **Environment** in your Render service.
+   - All case chats, generated PNG images (`BYTEA`), and saved Suspect Registry records will now persist permanently across Render redeploys and sleeps.
 
 ### Option 2: Hugging Face Spaces (Free Docker Space)
 This repository includes a [`Dockerfile`](./Dockerfile) pre-configured for port `7860`:

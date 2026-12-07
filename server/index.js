@@ -117,6 +117,8 @@ const PUBLIC_SHOWCASE = [
 ];
 
 async function bootstrapAssets() {
+  await db.init();
+
   for (const item of PUBLIC_SHOWCASE) {
     const outPath = path.join(SAMPLES_DIR, `${item.id}.png`);
     if (!fs.existsSync(outPath)) {
@@ -125,20 +127,20 @@ async function bootstrapAssets() {
     }
   }
 
-  const insertSuspect = db.prepare(`
-    INSERT OR IGNORE INTO suspect_registry
-    (id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
   for (let i = 0; i < SYNTHETIC_SUSPECTS.length; i++) {
     const s = SYNTHETIC_SUSPECTS[i];
     const sketchPath = path.join(REGISTRY_DIR, s.sketch_file);
-    if (!fs.existsSync(sketchPath)) {
-      const buf = await renderForensicSketchPng(s.attributes, 710000 + i * 1337);
+    let buf = fs.existsSync(sketchPath) ? fs.readFileSync(sketchPath) : null;
+    if (!buf) {
+      buf = await renderForensicSketchPng(s.attributes, 710000 + i * 1337);
       fs.writeFileSync(sketchPath, buf);
     }
-    insertSuspect.run(
+
+    await db.run(
+      `INSERT INTO suspect_registry
+       (id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, sketch_data, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO NOTHING`,
       s.id,
       s.record_code,
       s.full_name,
@@ -149,57 +151,76 @@ async function bootstrapAssets() {
       s.charges,
       JSON.stringify(s.attributes),
       s.sketch_file,
-      s.notes
+      buf,
+      s.notes,
+      new Date().toISOString()
     );
   }
 }
 
-function getSessionUser(req) {
+async function getSessionUser(req) {
   const token = req.cookies?.crisys_session || req.headers['x-session-token'];
   if (!token) return null;
 
-  const row = db
-    .prepare(
-      `SELECT u.id, u.username, u.full_name, u.rank, u.badge_id, u.role, s.expires_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token = ?`
-    )
-    .get(token);
+  const row = await db.get(
+    `SELECT u.id, u.username, u.full_name, u.rank, u.badge_id, u.role, s.expires_at
+     FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token = ?`,
+    token
+  );
 
   if (!row) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    await db.run('DELETE FROM sessions WHERE token = ?', token);
     return null;
   }
   return row;
 }
 
-function requireAuth(req, res, next) {
-  const user = getSessionUser(req);
-  if (!user) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+async function requireAuth(req, res, next) {
+  try {
+    const user = await getSessionUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.user = user;
-  next();
 }
 
-function getUserSettings(userId) {
-  let row = db.prepare('SELECT * FROM app_settings WHERE user_id = ?').get(userId);
+async function getUserSettings(userId) {
+  let row = await db.get('SELECT * FROM app_settings WHERE user_id = ?', userId);
   if (!row) {
-    db.prepare('INSERT OR IGNORE INTO app_settings (user_id) VALUES (?)').run(userId);
-    row = db.prepare('SELECT * FROM app_settings WHERE user_id = ?').get(userId);
+    await db.run(
+      `INSERT INTO app_settings (user_id, preferred_engine, apply_pencil_filter, updated_at)
+       VALUES (?, 'auto', 1, ?)
+       ON CONFLICT (user_id) DO NOTHING`,
+      userId,
+      new Date().toISOString()
+    );
+    row = await db.get('SELECT * FROM app_settings WHERE user_id = ?', userId);
   }
   return row;
 }
 
 // ---------- PUBLIC ENDPOINTS ----------
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'CRISYS Forensic Workstation', timestamp: new Date().toISOString() });
+  res.json({
+    ok: true,
+    service: 'CRISYS Forensic Workstation',
+    storageMode: db.modeLabel,
+    isPersistentCloud: db.isPostgres,
+    timestamp: new Date().toISOString()
+  });
 });
 
 app.get('/api/public/showcase', (_req, res) => {
   res.json({
+    storageMode: db.modeLabel,
+    isPersistentCloud: db.isPostgres,
     samples: PUBLIC_SHOWCASE.map(({ id, badge, title, inputPrompt, extractedTags, engineLabel, imageUrl }) => ({
       id,
       badge,
@@ -220,50 +241,61 @@ app.get('/api/public/samples/:fileName', (req, res) => {
 });
 
 // ---------- AUTH ENDPOINTS ----------
-app.post('/api/auth/login', (req, res) => {
-  const { username, password } = req.body || {};
-  if (!username || !password) {
-    return res.status(400).json({ error: 'Username and password are required.' });
-  }
-
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username).trim());
-  if (!user || !verifyPassword(String(password), user.salt, user.password_hash)) {
-    return res.status(401).json({ error: 'Invalid officer credentials. Verify Officer ID and passkey.' });
-  }
-
-  const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, user.id, expiresAt);
-
-  res.cookie('crisys_session', token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000
-  });
-
-  res.json({
-    user: {
-      id: user.id,
-      username: user.username,
-      full_name: user.full_name,
-      rank: user.rank,
-      badge_id: user.badge_id,
-      role: user.role
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username and password are required.' });
     }
-  });
+
+    const user = await db.get('SELECT * FROM users WHERE username = ?', String(username).trim());
+    if (!user || !verifyPassword(String(password), user.salt, user.password_hash)) {
+      return res.status(401).json({ error: 'Invalid officer credentials. Verify Officer ID and passkey.' });
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    await db.run(
+      'INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+      token,
+      user.id,
+      expiresAt,
+      new Date().toISOString()
+    );
+
+    res.cookie('crisys_session', token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000
+    });
+
+    res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        full_name: user.full_name,
+        rank: user.rank,
+        badge_id: user.badge_id,
+        role: user.role
+      }
+    });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Authentication service error.' });
+  }
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   const token = req.cookies?.crisys_session;
   if (token) {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    await db.run('DELETE FROM sessions WHERE token = ?', token);
   }
   res.clearCookie('crisys_session');
   res.json({ ok: true });
 });
 
-app.get('/api/auth/me', requireAuth, (req, res) => {
-  const settings = getUserSettings(req.user.id);
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  const settings = await getUserSettings(req.user.id);
   res.json({
     user: {
       id: req.user.id,
@@ -273,6 +305,8 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
       badge_id: req.user.badge_id,
       role: req.user.role
     },
+    storageMode: db.modeLabel,
+    isPersistentCloud: db.isPostgres,
     settings: {
       preferred_engine: settings.preferred_engine,
       apply_pencil_filter: Boolean(settings.apply_pencil_filter),
@@ -283,23 +317,23 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/auth/change-password', requireAuth, (req, res) => {
+app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
   if (!currentPassword || !newPassword || String(newPassword).length < 6) {
     return res.status(400).json({ error: 'New passkey must be at least 6 characters.' });
   }
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const user = await db.get('SELECT * FROM users WHERE id = ?', req.user.id);
   if (!verifyPassword(String(currentPassword), user.salt, user.password_hash)) {
     return res.status(401).json({ error: 'Current passkey is incorrect.' });
   }
   const { hash, salt } = hashPassword(String(newPassword));
-  db.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+  await db.run('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?', hash, salt, req.user.id);
   res.json({ ok: true });
 });
 
 // ---------- SETTINGS ENDPOINTS ----------
-app.get('/api/settings', requireAuth, (req, res) => {
-  const s = getUserSettings(req.user.id);
+app.get('/api/settings', requireAuth, async (req, res) => {
+  const s = await getUserSettings(req.user.id);
   res.json({
     preferred_engine: s.preferred_engine,
     apply_pencil_filter: Boolean(s.apply_pencil_filter),
@@ -309,8 +343,8 @@ app.get('/api/settings', requireAuth, (req, res) => {
   });
 });
 
-app.put('/api/settings', requireAuth, (req, res) => {
-  const current = getUserSettings(req.user.id);
+app.put('/api/settings', requireAuth, async (req, res) => {
+  const current = await getUserSettings(req.user.id);
   const { preferred_engine, apply_pencil_filter, hf_token, openai_key, gemini_key } = req.body || {};
 
   const nextEngine = preferred_engine ?? current.preferred_engine;
@@ -319,11 +353,18 @@ app.put('/api/settings', requireAuth, (req, res) => {
   const nextOpenai = openai_key !== undefined ? String(openai_key).trim() : current.openai_key;
   const nextGemini = gemini_key !== undefined ? String(gemini_key).trim() : current.gemini_key;
 
-  db.prepare(
+  await db.run(
     `UPDATE app_settings
-     SET preferred_engine = ?, apply_pencil_filter = ?, hf_token = ?, openai_key = ?, gemini_key = ?, updated_at = datetime('now')
-     WHERE user_id = ?`
-  ).run(nextEngine, nextFilter, nextHf, nextOpenai, nextGemini, req.user.id);
+     SET preferred_engine = ?, apply_pencil_filter = ?, hf_token = ?, openai_key = ?, gemini_key = ?, updated_at = ?
+     WHERE user_id = ?`,
+    nextEngine,
+    nextFilter,
+    nextHf,
+    nextOpenai,
+    nextGemini,
+    new Date().toISOString(),
+    req.user.id
+  );
 
   res.json({
     preferred_engine: nextEngine,
@@ -341,39 +382,47 @@ function generateCaseCode() {
   return `CB-${year}-${suffix}`;
 }
 
-app.get('/api/chats', requireAuth, (req, res) => {
-  const rows = db
-    .prepare(
-      `SELECT c.*,
-        (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS message_count,
-        (SELECT COUNT(*) FROM generated_images gi WHERE gi.chat_id = c.id) AS image_count,
-        (SELECT gi.file_name FROM generated_images gi WHERE gi.chat_id = c.id ORDER BY gi.created_at DESC LIMIT 1) AS latest_image
-       FROM chats c
-       WHERE c.user_id = ?
-       ORDER BY c.updated_at DESC, c.created_at DESC`
-    )
-    .all(req.user.id);
+app.get('/api/chats', requireAuth, async (req, res) => {
+  const rows = await db.all(
+    `SELECT c.id, c.user_id, c.case_code, c.title, c.status, c.active_attributes_json, c.created_at, c.updated_at,
+      (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS message_count,
+      (SELECT COUNT(*) FROM generated_images gi WHERE gi.chat_id = c.id) AS image_count,
+      (SELECT gi.file_name FROM generated_images gi WHERE gi.chat_id = c.id ORDER BY gi.created_at DESC LIMIT 1) AS latest_image
+     FROM chats c
+     WHERE c.user_id = ?
+     ORDER BY c.updated_at DESC, c.created_at DESC`,
+    req.user.id
+  );
 
   res.json({
     chats: rows.map((r) => ({
       ...r,
+      message_count: Number(r.message_count || 0),
+      image_count: Number(r.image_count || 0),
       active_attributes: JSON.parse(r.active_attributes_json || '{}'),
       latest_image_url: r.latest_image ? `/api/images/file/${r.latest_image}` : null
     }))
   });
 });
 
-app.post('/api/chats', requireAuth, (req, res) => {
+app.post('/api/chats', requireAuth, async (req, res) => {
   const id = crypto.randomUUID();
   const caseCode = generateCaseCode();
   const title = (req.body?.title || '').trim() || `Forensic Case ${caseCode}`;
+  const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO chats (id, user_id, case_code, title, status, active_attributes_json)
-     VALUES (?, ?, ?, ?, 'ACTIVE', '{}')`
-  ).run(id, req.user.id, caseCode, title);
+  await db.run(
+    `INSERT INTO chats (id, user_id, case_code, title, status, active_attributes_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'ACTIVE', '{}', ?, ?)`,
+    id,
+    req.user.id,
+    caseCode,
+    title,
+    now,
+    now
+  );
 
-  const chat = db.prepare('SELECT * FROM chats WHERE id = ?').get(id);
+  const chat = await db.get('SELECT * FROM chats WHERE id = ?', id);
   res.status(201).json({
     chat: {
       ...chat,
@@ -385,16 +434,19 @@ app.post('/api/chats', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/chats/:id', requireAuth, (req, res) => {
-  const chat = db.prepare('SELECT * FROM chats WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.get('/api/chats/:id', requireAuth, async (req, res) => {
+  const chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
   if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
 
-  const messages = db
-    .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC')
-    .all(chat.id);
-  const images = db
-    .prepare('SELECT * FROM generated_images WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC')
-    .all(chat.id);
+  const messages = await db.all(
+    'SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC, id ASC',
+    chat.id
+  );
+  const images = await db.all(
+    `SELECT id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, is_retry_of, created_at
+     FROM generated_images WHERE chat_id = ? ORDER BY created_at ASC, id ASC`,
+    chat.id
+  );
 
   const imagesByMessage = new Map();
   for (const img of images) {
@@ -419,27 +471,28 @@ app.get('/api/chats/:id', requireAuth, (req, res) => {
   });
 });
 
-app.patch('/api/chats/:id', requireAuth, (req, res) => {
-  const chat = db.prepare('SELECT * FROM chats WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.patch('/api/chats/:id', requireAuth, async (req, res) => {
+  const chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
   if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
 
   const title = req.body?.title !== undefined ? String(req.body.title).trim() : chat.title;
   const status = req.body?.status !== undefined ? String(req.body.status).trim() : chat.status;
 
-  db.prepare(`UPDATE chats SET title = ?, status = ?, updated_at = datetime('now') WHERE id = ?`).run(
+  await db.run(
+    'UPDATE chats SET title = ?, status = ?, updated_at = ? WHERE id = ?',
     title || chat.title,
     status || chat.status,
+    new Date().toISOString(),
     chat.id
   );
   res.json({ ok: true, title, status });
 });
 
-app.delete('/api/chats/:id', requireAuth, (req, res) => {
-  const chat = db.prepare('SELECT * FROM chats WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+app.delete('/api/chats/:id', requireAuth, async (req, res) => {
+  const chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
   if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
 
-  // Collect all stored PNGs to delete from disk cleanly
-  const images = db.prepare('SELECT file_name FROM generated_images WHERE chat_id = ?').all(chat.id);
+  const images = await db.all('SELECT file_name FROM generated_images WHERE chat_id = ?', chat.id);
   for (const img of images) {
     const filePath = path.join(STORAGE_DIR, path.basename(img.file_name));
     if (fs.existsSync(filePath)) {
@@ -451,14 +504,14 @@ app.delete('/api/chats/:id', requireAuth, (req, res) => {
     }
   }
 
-  db.prepare('DELETE FROM chats WHERE id = ?').run(chat.id);
+  await db.run('DELETE FROM chats WHERE id = ?', chat.id);
   res.json({ ok: true, deletedImages: images.length });
 });
 
 // ---------- COMPOSITE GENERATION & RETRY ----------
 app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
   try {
-    const chat = db.prepare('SELECT * FROM chats WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+    const chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
     if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
 
     const { prompt = '', structuredOverrides = {}, engineOverride, applyPencilFilter } = req.body || {};
@@ -468,11 +521,12 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Provide a witness description or select suspect facial attributes.' });
     }
 
-    const settings = getUserSettings(req.user.id);
+    const settings = await getUserSettings(req.user.id);
     const previousAttributes = JSON.parse(chat.active_attributes_json || '{}');
 
     // 1. Persist user message
     const userMsgId = crypto.randomUUID();
+    const tUser = new Date().toISOString();
     const displayUserText =
       trimmedPrompt ||
       `Structured Forensic Profile: ${Object.entries(structuredOverrides)
@@ -480,10 +534,15 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
         .map(([k, v]) => `${k}: ${v}`)
         .join(', ')}`;
 
-    db.prepare(
-      `INSERT INTO messages (id, chat_id, role, content, attributes_json)
-       VALUES (?, ?, 'user', ?, ?)`
-    ).run(userMsgId, chat.id, displayUserText, JSON.stringify(structuredOverrides || {}));
+    await db.run(
+      `INSERT INTO messages (id, chat_id, role, content, attributes_json, created_at)
+       VALUES (?, ?, 'user', ?, ?, ?)`,
+      userMsgId,
+      chat.id,
+      displayUserText,
+      JSON.stringify(structuredOverrides || {}),
+      tUser
+    );
 
     // 2. Run Agentic NLP + Prompt Condenser
     const { attributes, condensedPrompt, trace } = await runForensicPromptAgents({
@@ -515,30 +574,30 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
       summary: `Composite rendered via ${synth.engine} (Seed ${synth.seed})`
     });
 
-    // 4. Persist generated image file and database records
+    // 4. Persist generated image bytes in DB + local cache
     const imageId = crypto.randomUUID();
     const fileName = `${imageId}.png`;
     fs.writeFileSync(path.join(STORAGE_DIR, fileName), synth.buffer);
 
     const assistantMsgId = crypto.randomUUID();
+    const tAssistant = new Date(Date.now() + 2).toISOString();
     const assistantSummary = `Forensic composite generated for ${attributes.gender !== 'unspecified' ? attributes.gender : 'subject'} (${attributes.ageGroup}). Condensed descriptor: "${condensedPrompt}"`;
 
-    db.prepare(
-      `INSERT INTO messages (id, chat_id, role, content, attributes_json, condensed_prompt, agent_trace_json)
-       VALUES (?, ?, 'assistant', ?, ?, ?, ?)`
-    ).run(
+    await db.run(
+      `INSERT INTO messages (id, chat_id, role, content, attributes_json, condensed_prompt, agent_trace_json, created_at)
+       VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)`,
       assistantMsgId,
       chat.id,
       assistantSummary,
       JSON.stringify(attributes),
       condensedPrompt,
-      JSON.stringify(trace)
+      JSON.stringify(trace),
+      tAssistant
     );
 
-    db.prepare(
-      `INSERT INTO generated_images (id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+    await db.run(
+      `INSERT INTO generated_images (id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, image_data, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       imageId,
       assistantMsgId,
       chat.id,
@@ -548,21 +607,30 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
       synth.seed,
       condensedPrompt,
       synth.sketchMode,
-      synth.latencyMs
+      synth.latencyMs,
+      synth.buffer,
+      tAssistant
     );
 
-    // Update chat active attributes & auto-title if still default
     let nextTitle = chat.title;
     if (chat.title.startsWith('Forensic Case ') && trimmedPrompt) {
       nextTitle = trimmedPrompt.length > 48 ? `${trimmedPrompt.slice(0, 48)}...` : trimmedPrompt;
     }
-    db.prepare(
-      `UPDATE chats SET active_attributes_json = ?, title = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(JSON.stringify(attributes), nextTitle, chat.id);
+    await db.run(
+      'UPDATE chats SET active_attributes_json = ?, title = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify(attributes),
+      nextTitle,
+      tAssistant,
+      chat.id
+    );
 
-    const userMessage = db.prepare('SELECT * FROM messages WHERE id = ?').get(userMsgId);
-    const assistantMessage = db.prepare('SELECT * FROM messages WHERE id = ?').get(assistantMsgId);
-    const imageRow = db.prepare('SELECT * FROM generated_images WHERE id = ?').get(imageId);
+    const userMessage = await db.get('SELECT * FROM messages WHERE id = ?', userMsgId);
+    const assistantMessage = await db.get('SELECT * FROM messages WHERE id = ?', assistantMsgId);
+    const imageRow = await db.get(
+      `SELECT id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, is_retry_of, created_at
+       FROM generated_images WHERE id = ?`,
+      imageId
+    );
 
     res.json({
       chatTitle: nextTitle,
@@ -586,26 +654,21 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
   }
 });
 
-/**
- * Retry / Find Another Image:
- * Generates a brand-new candidate composite for the same message/attributes with a fresh seed
- * (or alternate model engine) and stores it alongside existing candidates in SQLite.
- */
 app.post('/api/images/:imageId/retry', requireAuth, async (req, res) => {
   try {
-    const orig = db
-      .prepare(
-        `SELECT gi.*, m.attributes_json, m.condensed_prompt, c.user_id
-         FROM generated_images gi
-         JOIN messages m ON m.id = gi.message_id
-         JOIN chats c ON c.id = gi.chat_id
-         WHERE gi.id = ? AND c.user_id = ?`
-      )
-      .get(req.params.imageId, req.user.id);
+    const orig = await db.get(
+      `SELECT gi.id, gi.message_id, gi.chat_id, gi.engine, gi.prompt_used, m.attributes_json, m.condensed_prompt, c.user_id
+       FROM generated_images gi
+       JOIN messages m ON m.id = gi.message_id
+       JOIN chats c ON c.id = gi.chat_id
+       WHERE gi.id = ? AND c.user_id = ?`,
+      req.params.imageId,
+      req.user.id
+    );
 
     if (!orig) return res.status(404).json({ error: 'Source composite not found.' });
 
-    const settings = getUserSettings(req.user.id);
+    const settings = await getUserSettings(req.user.id);
     const attributes = JSON.parse(orig.attributes_json || '{}');
     const chosenEngine = req.body?.engineOverride || settings.preferred_engine || orig.engine || 'auto';
     const usePencilFilter =
@@ -624,11 +687,11 @@ app.post('/api/images/:imageId/retry', requireAuth, async (req, res) => {
     const newImageId = crypto.randomUUID();
     const fileName = `${newImageId}.png`;
     fs.writeFileSync(path.join(STORAGE_DIR, fileName), synth.buffer);
+    const now = new Date().toISOString();
 
-    db.prepare(
-      `INSERT INTO generated_images (id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, is_retry_of)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+    await db.run(
+      `INSERT INTO generated_images (id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, is_retry_of, image_data, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       newImageId,
       orig.message_id,
       orig.chat_id,
@@ -639,11 +702,17 @@ app.post('/api/images/:imageId/retry', requireAuth, async (req, res) => {
       orig.prompt_used,
       synth.sketchMode,
       synth.latencyMs,
-      orig.id
+      orig.id,
+      synth.buffer,
+      now
     );
 
-    db.prepare(`UPDATE chats SET updated_at = datetime('now') WHERE id = ?`).run(orig.chat_id);
-    const created = db.prepare('SELECT * FROM generated_images WHERE id = ?').get(newImageId);
+    await db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, orig.chat_id);
+    const created = await db.get(
+      `SELECT id, message_id, chat_id, file_name, engine, model_label, seed, prompt_used, sketch_mode, latency_ms, is_retry_of, created_at
+       FROM generated_images WHERE id = ?`,
+      newImageId
+    );
 
     res.json({
       image: {
@@ -658,39 +727,46 @@ app.post('/api/images/:imageId/retry', requireAuth, async (req, res) => {
 });
 
 // ---------- IMAGE SERVING & DOWNLOADS ----------
-app.get('/api/images/file/:fileName', requireAuth, (req, res) => {
+app.get('/api/images/file/:fileName', requireAuth, async (req, res) => {
   const safeName = path.basename(req.params.fileName);
-  const owned = db
-    .prepare(
-      `SELECT gi.file_name FROM generated_images gi
-       JOIN chats c ON c.id = gi.chat_id
-       WHERE gi.file_name = ? AND c.user_id = ?`
-    )
-    .get(safeName, req.user.id);
+  const owned = await db.get(
+    `SELECT gi.file_name, gi.image_data FROM generated_images gi
+     JOIN chats c ON c.id = gi.chat_id
+     WHERE gi.file_name = ? AND c.user_id = ?`,
+    safeName,
+    req.user.id
+  );
 
   if (!owned) return res.status(404).end();
+  if (owned.image_data) {
+    res.setHeader('Content-Type', 'image/png');
+    return res.send(Buffer.from(owned.image_data));
+  }
   const fullPath = path.join(STORAGE_DIR, safeName);
   if (!fs.existsSync(fullPath)) return res.status(404).end();
   res.sendFile(fullPath);
 });
 
 app.get('/api/images/:imageId/download', requireAuth, async (req, res) => {
-  const row = db
-    .prepare(
-      `SELECT gi.*, c.case_code
-       FROM generated_images gi
-       JOIN chats c ON c.id = gi.chat_id
-       WHERE gi.id = ? AND c.user_id = ?`
-    )
-    .get(req.params.imageId, req.user.id);
+  const row = await db.get(
+    `SELECT gi.id, gi.file_name, gi.model_label, gi.seed, gi.prompt_used, gi.created_at, gi.image_data, c.case_code
+     FROM generated_images gi
+     JOIN chats c ON c.id = gi.chat_id
+     WHERE gi.id = ? AND c.user_id = ?`,
+    req.params.imageId,
+    req.user.id
+  );
 
   if (!row) return res.status(404).json({ error: 'Composite image not found.' });
-  const fullPath = path.join(STORAGE_DIR, path.basename(row.file_name));
-  if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'Image file missing on disk.' });
+
+  let rawBuffer = row.image_data ? Buffer.from(row.image_data) : null;
+  if (!rawBuffer) {
+    const fullPath = path.join(STORAGE_DIR, path.basename(row.file_name));
+    if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'Image file missing.' });
+    rawBuffer = fs.readFileSync(fullPath);
+  }
 
   const format = req.query.format === 'evidence' ? 'evidence' : 'raw';
-  const rawBuffer = fs.readFileSync(fullPath);
-
   if (format === 'evidence') {
     const sheetBuf = await renderCaseEvidenceSheet(rawBuffer, {
       caseCode: row.case_code,
@@ -710,8 +786,11 @@ app.get('/api/images/:imageId/download', requireAuth, async (req, res) => {
 });
 
 // ---------- SUSPECT REGISTRY & CROSS-MATCH ----------
-app.get('/api/registry', requireAuth, (_req, res) => {
-  const rows = db.prepare('SELECT * FROM suspect_registry ORDER BY created_at DESC, record_code ASC').all();
+app.get('/api/registry', requireAuth, async (_req, res) => {
+  const rows = await db.all(
+    `SELECT id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, notes, created_at
+     FROM suspect_registry ORDER BY created_at DESC, record_code ASC`
+  );
   res.json({
     suspects: rows.map((r) => ({
       ...r,
@@ -721,7 +800,7 @@ app.get('/api/registry', requireAuth, (_req, res) => {
   });
 });
 
-app.post('/api/registry', requireAuth, (req, res) => {
+app.post('/api/registry', requireAuth, async (req, res) => {
   const {
     imageId,
     full_name,
@@ -738,41 +817,45 @@ app.post('/api/registry', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Composite imageId and suspect name/label are required.' });
   }
 
-  const imgRow = db
-    .prepare(
-      `SELECT gi.*, m.attributes_json
-       FROM generated_images gi
-       JOIN messages m ON m.id = gi.message_id
-       JOIN chats c ON c.id = gi.chat_id
-       WHERE gi.id = ? AND c.user_id = ?`
-    )
-    .get(imageId, req.user.id);
+  const imgRow = await db.get(
+    `SELECT gi.file_name, gi.image_data, m.attributes_json
+     FROM generated_images gi
+     JOIN messages m ON m.id = gi.message_id
+     JOIN chats c ON c.id = gi.chat_id
+     WHERE gi.id = ? AND c.user_id = ?`,
+    imageId,
+    req.user.id
+  );
 
   if (!imgRow) {
     return res.status(404).json({ error: 'Generated composite image not found.' });
   }
 
-  const srcPath = path.join(STORAGE_DIR, path.basename(imgRow.file_name));
-  if (!fs.existsSync(srcPath)) {
-    return res.status(404).json({ error: 'Source composite file missing on disk.' });
+  let sketchBuffer = imgRow.image_data ? Buffer.from(imgRow.image_data) : null;
+  if (!sketchBuffer) {
+    const srcPath = path.join(STORAGE_DIR, path.basename(imgRow.file_name));
+    if (!fs.existsSync(srcPath)) {
+      return res.status(404).json({ error: 'Source composite file missing.' });
+    }
+    sketchBuffer = fs.readFileSync(srcPath);
   }
 
   const id = `sus-${crypto.randomUUID().slice(0, 8)}`;
   const recordCode = `NCB-IND-${Math.floor(1000 + Math.random() * 9000)}`;
   const sketchFile = `${id}.png`;
-  fs.copyFileSync(srcPath, path.join(REGISTRY_DIR, sketchFile));
+  fs.writeFileSync(path.join(REGISTRY_DIR, sketchFile), sketchBuffer);
 
   const mergedAttrs = {
     ...JSON.parse(imgRow.attributes_json || '{}'),
     ...(attributes || {})
   };
   const resolvedGender = gender && gender !== 'unspecified' ? gender : mergedAttrs.gender || 'unspecified';
+  const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO suspect_registry
-     (id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+     (id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, sketch_data, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     recordCode,
     String(full_name).trim(),
@@ -783,10 +866,16 @@ app.post('/api/registry', requireAuth, (req, res) => {
     String(charges || 'Pending Forensic Investigation').trim(),
     JSON.stringify(mergedAttrs),
     sketchFile,
-    String(notes || '').trim()
+    sketchBuffer,
+    String(notes || '').trim(),
+    now
   );
 
-  const created = db.prepare('SELECT * FROM suspect_registry WHERE id = ?').get(id);
+  const created = await db.get(
+    `SELECT id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, notes, created_at
+     FROM suspect_registry WHERE id = ?`,
+    id
+  );
   res.status(201).json({
     suspect: {
       ...created,
@@ -796,8 +885,8 @@ app.post('/api/registry', requireAuth, (req, res) => {
   });
 });
 
-app.delete('/api/registry/:id', requireAuth, (req, res) => {
-  const row = db.prepare('SELECT * FROM suspect_registry WHERE id = ?').get(req.params.id);
+app.delete('/api/registry/:id', requireAuth, async (req, res) => {
+  const row = await db.get('SELECT id, sketch_file FROM suspect_registry WHERE id = ?', req.params.id);
   if (!row) return res.status(404).json({ error: 'Suspect record not found.' });
   if (['sus-001', 'sus-002', 'sus-003', 'sus-004', 'sus-005'].includes(row.id)) {
     return res.status(400).json({ error: 'Built-in reference dossiers cannot be deleted.' });
@@ -810,20 +899,27 @@ app.delete('/api/registry/:id', requireAuth, (req, res) => {
       // ignore
     }
   }
-  db.prepare('DELETE FROM suspect_registry WHERE id = ?').run(row.id);
+  await db.run('DELETE FROM suspect_registry WHERE id = ?', row.id);
   res.json({ ok: true });
 });
 
-app.get('/api/registry/image/:fileName', requireAuth, (req, res) => {
+app.get('/api/registry/image/:fileName', requireAuth, async (req, res) => {
   const safeName = path.basename(req.params.fileName);
+  const row = await db.get('SELECT sketch_data FROM suspect_registry WHERE sketch_file = ?', safeName);
+  if (row?.sketch_data) {
+    res.setHeader('Content-Type', 'image/png');
+    return res.send(Buffer.from(row.sketch_data));
+  }
   const fullPath = path.join(REGISTRY_DIR, safeName);
   if (!fs.existsSync(fullPath)) return res.status(404).end();
   res.sendFile(fullPath);
 });
 
-app.post('/api/registry/match', requireAuth, (req, res) => {
+app.post('/api/registry/match', requireAuth, async (req, res) => {
   const { attributes } = req.body || {};
-  const rows = db.prepare('SELECT * FROM suspect_registry').all();
+  const rows = await db.all(
+    'SELECT id, record_code, full_name, alias, age, gender, status, charges, attributes_json, sketch_file, notes FROM suspect_registry'
+  );
   const matches = matchSuspectRegistry(attributes || {}, rows);
   res.json({ matches });
 });
@@ -840,7 +936,7 @@ if (fs.existsSync(DIST_DIR)) {
 bootstrapAssets()
   .then(() => {
     app.listen(PORT, () => {
-      console.log(`CRISYS Forensic Workstation running at http://localhost:${PORT}`);
+      console.log(`CRISYS Forensic Workstation (${db.modeLabel}) running at http://localhost:${PORT}`);
     });
   })
   .catch((err) => {
