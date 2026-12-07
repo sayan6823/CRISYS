@@ -49,6 +49,7 @@ export default function LoginPortal({ onAuthenticated }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [askStaySignedIn, setAskStaySignedIn] = useState(false);
+  const isDefaultCreds = username.trim() === 'admin' && (password === '' || password === 'password');
 
   const [samples, setSamples] = useState([]);
   const [slideIdx, setSlideIdx] = useState(0);
@@ -326,7 +327,13 @@ export default function LoginPortal({ onAuthenticated }) {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} autoComplete="off" data-lpignore="true" data-1p-ignore="true" className="p-5 space-y-4">
+            <form
+              onSubmit={handleSubmit}
+              autoComplete={isDefaultCreds ? 'off' : 'on'}
+              data-lpignore={isDefaultCreds ? 'true' : undefined}
+              data-1p-ignore={isDefaultCreds ? 'true' : undefined}
+              className="p-5 space-y-4"
+            >
               {error && (
                 <div className="flex items-start gap-2 bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs p-3 rounded">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -335,17 +342,16 @@ export default function LoginPortal({ onAuthenticated }) {
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="officer_id_input">
+                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="username">
                   Officer Username / ID
                 </label>
                 <input
-                  id="officer_id_input"
-                  name="officer_id_input"
+                  id="username"
+                  name={isDefaultCreds ? 'default_officer_id' : 'username'}
                   type="text"
-                  autoComplete="off"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-form-type="other"
+                  autoComplete={isDefaultCreds ? 'off' : 'username'}
+                  data-lpignore={isDefaultCreds ? 'true' : undefined}
+                  data-1p-ignore={isDefaultCreds ? 'true' : undefined}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded focus:outline-none focus:border-[#1D4ED8] focus:ring-1 focus:ring-[#1D4ED8]"
@@ -355,17 +361,16 @@ export default function LoginPortal({ onAuthenticated }) {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="officer_passkey_input">
+                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="password">
                   Access Passkey
                 </label>
                 <input
-                  id="officer_passkey_input"
-                  name="officer_passkey_input"
+                  id="password"
+                  name={isDefaultCreds ? 'default_officer_passkey' : 'password'}
                   type="password"
-                  autoComplete="new-password"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-form-type="other"
+                  autoComplete={isDefaultCreds ? 'new-password' : 'current-password'}
+                  data-lpignore={isDefaultCreds ? 'true' : undefined}
+                  data-1p-ignore={isDefaultCreds ? 'true' : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded focus:outline-none focus:border-[#1D4ED8] focus:ring-1 focus:ring-[#1D4ED8]"
@@ -423,7 +428,7 @@ export default function LoginPortal({ onAuthenticated }) {
             </div>
             <div className="p-5 space-y-4">
               <p className="text-xs text-[#334155] leading-relaxed">
-                Choose whether to keep your CRISYS session signed in when you reopen the website next time, or sign out automatically when you close this tab/browser (default). Credentials are never saved to the browser password manager.
+                Choose whether to keep your CRISYS session signed in when you reopen the website next time, or sign out automatically when you close this tab/browser (default).
               </p>
               <div className="space-y-2">
                 <button
