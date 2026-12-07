@@ -378,6 +378,10 @@ export async function renderForensicSketchPng(attributes = {}, seed = 104729, op
       `;
     } else {
       const beardOpacity = facialHair.includes('stubble') ? 0.35 : facialHair.includes('heavy') ? 0.85 : 0.66;
+      const skipMustache =
+        facialHair.includes('without mustache') ||
+        facialHair.includes('no mustache') ||
+        facialHair.includes('chinstrap');
       facialHairSvg = `
         <g opacity="${beardOpacity}">
           <path d="M ${cx - halfW + 4} ${cy + 14}
@@ -388,7 +392,7 @@ export async function renderForensicSketchPng(attributes = {}, seed = 104729, op
                    Q ${cx} ${mouthY - 15}, ${cx - 36} ${mouthY - 12}
                    C ${cx - 68} ${mouthY - 14}, ${cx - halfW + 22} ${cy + 75}, ${cx - halfW + 4} ${cy + 14} Z"
                 fill="url(#beardHatch)" stroke="${hairInk}" stroke-width="1.5"/>
-          <path d="M ${cx - 42} ${mouthY - 3} Q ${cx} ${mouthY - 14}, ${cx + 42} ${mouthY - 3} Q ${cx} ${mouthY - 5}, ${cx - 42} ${mouthY - 3} Z" fill="${hairInk}"/>
+          ${!skipMustache ? `<path d="M ${cx - 42} ${mouthY - 3} Q ${cx} ${mouthY - 14}, ${cx + 42} ${mouthY - 3} Q ${cx} ${mouthY - 5}, ${cx - 42} ${mouthY - 3} Z" fill="${hairInk}"/>` : ''}
         </g>
       `;
     }

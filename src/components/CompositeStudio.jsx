@@ -485,7 +485,8 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                   }}
                   className="text-xs font-mono bg-transparent text-[#0F1F38] focus:outline-none"
                 >
-                  <option value="auto">Engine: Agentic Auto (FLUX.1 + SD 3.5)</option>
+                  <option value="auto">Engine: Agentic Auto (FLUX + Realistic SD)</option>
+                  <option value="aihorde-realistic">Engine: Cloud Realistic SD (No Key Needed)</option>
                   <option value="hf-space-flux">Engine: Cloud FLUX.1-schnell (Free)</option>
                   <option value="hf-space-sd35">Engine: Cloud SD 3.5 Turbo (Free)</option>
                   <option value="local-forensic">Engine: Local Forensic (&lt;100ms)</option>
@@ -649,9 +650,9 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                       {(msg.images || []).map((img, idx) => {
                         const isRetryingThis = retryingImageId === img.id;
                         const altEngine =
-                          img.engine === 'hf-space-flux' ? 'hf-space-sd35' : 'hf-space-flux';
+                          img.engine === 'aihorde-realistic' ? 'hf-space-flux' : 'aihorde-realistic';
                         const altLabel =
-                          img.engine === 'hf-space-flux' ? 'Try SD 3.5 Turbo' : 'Try FLUX.1 Cloud';
+                          img.engine === 'aihorde-realistic' ? 'Try FLUX.1 Cloud' : 'Try Realistic SD';
 
                         return (
                           <div

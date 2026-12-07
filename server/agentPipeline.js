@@ -151,26 +151,30 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
   else if (/\bshort curly\b/.test(lower)) setAttr('hairStyle', 'short curly');
   else if (/\bwavy\b/.test(lower)) setAttr('hairStyle', 'medium wavy');
 
-  // Facial Hair (negation checked first so "no beard" / "without mustache" never triggers positive matches)
-  if (
-    /\b(no|not having|without|remove|never|clean[- ]shaven)\s+(?:\w+\s+){0,2}(beard|facial hair|mustache|moustache|goatee|stubble)\b/.test(
+  // Facial Hair (handles "beard without a mustache" accurately without wiping out the beard)
+  const noBeard =
+    /\b(no|not having|without|remove|never|clean[- ]shaven)\s+(?:\w+\s+){0,2}(beard|facial hair|goatee|stubble)\b/.test(
       lower
-    ) ||
-    /\bclean[- ]shaven\b/.test(lower)
-  ) {
+    ) || /\bclean[- ]shaven\b/.test(lower);
+  const noMustache =
+    /\b(no|not having|without|remove|never)\s+(?:\w+\s+){0,2}(mustache|moustache)\b/.test(lower);
+
+  if (noBeard) {
     setAttr('facialHair', 'none');
   } else if (/\b(chin[- ]?strap|heavy beard|full beard|thick beard|dense beard|khabib)\b/.test(lower)) {
-    setAttr('facialHair', 'heavy full beard');
+    setAttr('facialHair', noMustache ? 'heavy full beard without mustache' : 'heavy full beard');
   } else if (/\bneatly trimmed.*beard|trimmed beard|short beard\b/.test(lower)) {
-    setAttr('facialHair', 'neatly trimmed medium beard');
+    setAttr('facialHair', noMustache ? 'neatly trimmed beard without mustache' : 'neatly trimmed medium beard');
   } else if (/\bstubble\b/.test(lower)) {
     setAttr('facialHair', 'light stubble');
   } else if (/\bgoatee\b/.test(lower)) {
     setAttr('facialHair', 'goatee');
+  } else if (/\bbeard\b/.test(lower)) {
+    setAttr('facialHair', noMustache ? 'trimmed beard without mustache' : 'trimmed beard');
+  } else if (noMustache) {
+    setAttr('facialHair', 'none');
   } else if (/\bmustache|moustache\b/.test(lower)) {
     setAttr('facialHair', 'mustache');
-  } else if (/\bbeard\b/.test(lower)) {
-    setAttr('facialHair', 'trimmed beard');
   }
 
   // Glasses / Specs (negation checked first across glasses, specs, spectacles, eyewear, frames)
@@ -431,7 +435,7 @@ async function callGradioImageSpace(baseUrl, dataPayload, hfToken = '', timeoutM
   }
 }
 
-async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000) {
+async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 30000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -442,13 +446,18 @@ async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000)
         prompt: `${prompt} ### ${negativePrompt}`,
         params: {
           width: 512,
-          height: 640,
-          steps: 18,
-          sampler_name: 'k_euler_a',
+          height: 576,
+          steps: 14,
+          sampler_name: 'k_euler',
           seed: String(seed),
           n: 1
         },
-        models: ['AlbedoBase XL (SDXL)', 'Deliberate', 'stable_diffusion']
+        models: [
+          'Deliberate',
+          'ICBINP - I Cant Believe Its Not Photography',
+          'Dreamshaper',
+          'stable_diffusion'
+        ]
       }),
       signal: controller.signal
     });
@@ -456,8 +465,8 @@ async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000)
     const { id } = await submitResp.json();
     if (!id) return null;
 
-    for (let i = 0; i < 16; i++) {
-      await new Promise((r) => setTimeout(r, 2200));
+    for (let i = 0; i < 14; i++) {
+      await new Promise((r) => setTimeout(r, 1800));
       const chk = await fetch(`https://aihorde.net/api/v2/generate/check/${id}`, {
         signal: controller.signal
       }).then((r) => r.json());
@@ -466,11 +475,14 @@ async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000)
         const status = await fetch(`https://aihorde.net/api/v2/generate/status/${id}`, {
           signal: controller.signal
         }).then((r) => r.json());
-        const imgUrl = status?.generations?.[0]?.img;
-        if (!imgUrl) return null;
-        const imgResp = await fetch(imgUrl, { signal: controller.signal });
+        const gen = status?.generations?.[0];
+        if (!gen?.img) return null;
+        const imgResp = await fetch(gen.img, { signal: controller.signal });
         if (!imgResp.ok) return null;
-        return Buffer.from(await imgResp.arrayBuffer());
+        return {
+          buffer: Buffer.from(await imgResp.arrayBuffer()),
+          modelName: gen.model || 'Realistic SD'
+        };
       }
     }
     return null;
@@ -481,7 +493,8 @@ async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000)
 
 /**
  * Agent Step 3: Multi-Engine Fast Image Synthesizer
- * Supports: auto, hf-space-flux, hf-space-sd35, pollinations-flux, hf-flux, openai-image, local-forensic
+ * Explicit cloud choices fail with clear guidance instead of silently reverting to local SVG.
+ * 'auto' mode runs Cloud FLUX -> Cloud Realistic Diffusion (AI Horde) -> Pollinations -> SD 3.5 -> Local fallback.
  */
 export async function synthesizeCompositeImage({
   condensedPrompt,
@@ -506,25 +519,37 @@ export async function synthesizeCompositeImage({
     .filter(Boolean)
     .join(', ');
 
-  // Determine target engine order
+  // Determine target engine order (explicit cloud selections stay in cloud and report real errors if blocked)
   let resolvedOrder = [];
+  const allowLocalFallback = engine === 'auto' || engine === 'local-forensic';
+
   if (engine === 'local-forensic') {
     resolvedOrder = ['local-forensic'];
   } else if (engine === 'hf-flux') {
-    resolvedOrder = ['hf-flux', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
+    if (!hfToken) {
+      throw new Error('HF Router FLUX requires a Hugging Face Token. Add one in Engines & Keys or switch to Agentic Auto / Cloud Realistic Diffusion.');
+    }
+    resolvedOrder = ['hf-flux'];
   } else if (engine === 'openai-image') {
-    resolvedOrder = ['openai-image', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
+    if (!openaiKey) {
+      throw new Error('OpenAI DALL-E 3 requires an OpenAI API Key. Add one in Engines & Keys or switch to Agentic Auto / Cloud Realistic Diffusion.');
+    }
+    resolvedOrder = ['openai-image'];
   } else if (engine === 'hf-space-sd35') {
-    resolvedOrder = ['hf-space-sd35', 'hf-space-flux', 'local-forensic'];
+    resolvedOrder = ['hf-space-sd35'];
+    if (hfToken) resolvedOrder.push('hf-flux');
   } else if (engine === 'hf-space-flux') {
-    resolvedOrder = ['hf-space-flux', 'hf-space-sd35', 'local-forensic'];
+    if (hfToken) resolvedOrder.push('hf-flux');
+    resolvedOrder.push('hf-space-flux', 'hf-space-flux-merged');
+  } else if (engine === 'aihorde-realistic') {
+    resolvedOrder = ['aihorde-realistic'];
   } else if (engine === 'pollinations-flux') {
-    resolvedOrder = ['pollinations-flux', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
+    resolvedOrder = ['pollinations-flux'];
   } else {
-    // 'auto' — Hybrid Agentic Auto: configured keys -> HF FLUX.1-schnell -> Pollinations -> SD 3.5 Turbo -> AI Horde -> Local Forensic
+    // 'auto' — Hybrid Agentic Auto: configured keys -> HF FLUX -> AI Horde Realistic Diffusion (~8s) -> Pollinations -> SD 3.5 -> Local Fallback
     if (hfToken) resolvedOrder.push('hf-flux');
     if (openaiKey) resolvedOrder.push('openai-image');
-    resolvedOrder.push('hf-space-flux', 'pollinations-flux', 'hf-space-sd35', 'aihorde-sdxl', 'local-forensic');
+    resolvedOrder.push('hf-space-flux', 'aihorde-realistic', 'hf-space-flux-merged', 'pollinations-flux', 'hf-space-sd35');
   }
 
   for (const target of resolvedOrder) {
@@ -627,12 +652,34 @@ export async function synthesizeCompositeImage({
         }
       }
 
+      if (target === 'hf-space-flux-merged') {
+        const rawBuf = await callGradioImageSpace(
+          'https://multimodalart-flux-1-merged.hf.space',
+          [condensedPrompt, seed, false, 768, 896, 3.5, 8],
+          hfToken,
+          35000
+        );
+        if (rawBuf && rawBuf.length > 4000) {
+          const finalBuf = applyPencilFilter
+            ? await applyPencilSketchFilter(rawBuf)
+            : await (await import('sharp')).default(rawBuf).resize(768, 896, { fit: 'cover' }).png().toBuffer();
+          return {
+            buffer: finalBuf,
+            engine: 'hf-space-flux',
+            modelLabel: applyPencilFilter ? 'Cloud FLUX.1-merged + Pencil DSP' : 'Cloud FLUX.1-merged',
+            sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
+            seed,
+            latencyMs: Date.now() - tStart
+          };
+        }
+      }
+
       if (target === 'hf-space-sd35') {
         const rawBuf = await callGradioImageSpace(
           'https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space',
           [condensedPrompt, negativePrompt, seed, false, 768, 896, 0, 4],
           hfToken,
-          38000
+          35000
         );
         if (rawBuf && rawBuf.length > 4000) {
           const finalBuf = applyPencilFilter
@@ -649,16 +696,16 @@ export async function synthesizeCompositeImage({
         }
       }
 
-      if (target === 'aihorde-sdxl') {
-        const rawBuf = await callAiHordeImage(condensedPrompt, negativePrompt, seed, 28000);
-        if (rawBuf && rawBuf.length > 4000) {
+      if (target === 'aihorde-realistic') {
+        const res = await callAiHordeImage(condensedPrompt, negativePrompt, seed, 30000);
+        if (res?.buffer && res.buffer.length > 4000) {
           const finalBuf = applyPencilFilter
-            ? await applyPencilSketchFilter(rawBuf)
-            : await (await import('sharp')).default(rawBuf).resize(768, 896, { fit: 'cover' }).png().toBuffer();
+            ? await applyPencilSketchFilter(res.buffer)
+            : await (await import('sharp')).default(res.buffer).resize(768, 896, { fit: 'cover' }).png().toBuffer();
           return {
             buffer: finalBuf,
-            engine: 'aihorde-sdxl',
-            modelLabel: applyPencilFilter ? 'Cloud AI Horde SDXL + Pencil DSP' : 'Cloud AI Horde SDXL',
+            engine: 'aihorde-realistic',
+            modelLabel: applyPencilFilter ? `Cloud ${res.modelName} + Pencil DSP` : `Cloud ${res.modelName}`,
             sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
             seed,
             latencyMs: Date.now() - tStart
@@ -711,11 +758,20 @@ export async function synthesizeCompositeImage({
     }
   }
 
+  if (!allowLocalFallback) {
+    throw new Error(
+      `Selected cloud engine (${engine}) hit shared-IP quota limits or timed out. Switch Engine to "Agentic Auto" or "Cloud Realistic Diffusion (Free)", or add a free Hugging Face Token in Engines & Keys.`
+    );
+  }
+
   const buf = await renderForensicSketchPng(attributes, seed);
   return {
     buffer: buf,
     engine: 'local-forensic',
-    modelLabel: 'CRISYS Local Forensic Engine v2 (Cloud Quota Fallback)',
+    modelLabel:
+      engine === 'local-forensic'
+        ? 'CRISYS Local Forensic Engine v2'
+        : 'CRISYS Local Forensic Engine v2 (Cloud Quota Fallback)',
     sketchMode: 'graphite_pencil',
     seed,
     latencyMs: Date.now() - tStart

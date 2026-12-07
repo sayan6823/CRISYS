@@ -650,7 +650,7 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('Generate error:', err);
-    res.status(500).json({ error: 'Composite generation failed. Please retry.' });
+    res.status(502).json({ error: err?.message || 'Composite generation failed. Please retry.' });
   }
 });
 
@@ -722,7 +722,7 @@ app.post('/api/images/:imageId/retry', requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('Retry error:', err);
-    res.status(500).json({ error: 'Retry synthesis failed.' });
+    res.status(502).json({ error: err?.message || 'Retry synthesis failed.' });
   }
 });
 

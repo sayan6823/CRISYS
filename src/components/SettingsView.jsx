@@ -82,7 +82,8 @@ export default function SettingsView({ settings, onUpdateSettings }) {
                 onChange={(e) => setEngine(e.target.value)}
                 className="w-full px-3 py-2 text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded"
               >
-                <option value="auto">Agentic Auto (Cloud FLUX.1 / SD 3.5 / Keys + Fallback)</option>
+                <option value="auto">Agentic Auto (Cloud FLUX + Realistic SD + Keys)</option>
+                <option value="aihorde-realistic">Cloud Realistic SD (No Key Needed, Works on Render)</option>
                 <option value="hf-space-flux">Cloud FLUX.1-schnell (Free Public AI Space)</option>
                 <option value="hf-space-sd35">Cloud SD 3.5 Large Turbo (Free Public AI Space)</option>
                 <option value="local-forensic">CRISYS Local Forensic Engine v2 (&lt;100ms, Offline)</option>
