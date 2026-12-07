@@ -2,11 +2,13 @@
 
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-0F1F38?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite%20%2B%20Tailwind-1E40AF?style=flat-square&logo=react&logoColor=white)](https://react.dev/)
-[![SQLite](https://img.shields.io/badge/Database-SQLite%20(node%3Asqlite)-334155?style=flat-square&logo=sqlite&logoColor=white)](https://nodejs.org/api/sqlite.html)
+[![PostgreSQL](https://img.shields.io/badge/Database-Neon%20PostgreSQL%20%2F%20SQLite-334155?style=flat-square&logo=postgresql&logoColor=white)](https://neon.tech/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-92400E?style=flat-square)](./LICENSE)
-[![Deploy to Render](https://img.shields.io/badge/Deploy-Render%20(Free)-0F1F38?style=flat-square&logo=render&logoColor=white)](https://render.com/deploy?repo=https://github.com/sayan6823/CRISYS)
+[![Live App](https://img.shields.io/badge/Live%20Workstation-Open%20CRISYS-1E40AF?style=flat-square)](https://crisys-forensic-workstation.onrender.com)
 
-**CRISYS** is an AI-powered forensic workstation designed to assist law enforcement agencies and academic researchers by generating accurate suspect facial composite sketches from witness descriptions and structured facial attributes. It bridges verbal witness testimony and visual identification through an **Agentic NLP + Diffusion / Local Forensic Synthesis Pipeline**, an **OpenCV-grade Pencil Sketch DSP filter**, persistent **SQLite case dossiers**, and an integrated **Suspect Reference Registry**.
+**Live Application**: https://crisys-forensic-workstation.onrender.com *(Default Login: `admin` / `password`)*
+
+**CRISYS** is an AI-powered forensic workstation designed to assist law enforcement agencies and academic researchers by generating accurate suspect facial composite sketches from witness descriptions and structured facial attributes. It bridges verbal witness testimony and visual identification through an **Agentic NLP + Diffusion / Local Forensic Synthesis Pipeline**, an **OpenCV-grade Pencil Sketch DSP filter**, persistent **PostgreSQL / SQLite case dossiers**, and an integrated **Suspect Reference Registry**.
 
 ---
 
@@ -60,9 +62,9 @@ Witness Narrative / Structured Attributes
 | :--- | :--- |
 | **Frontend** | React 19, Vite 6, Tailwind CSS v4, Lucide Icons |
 | **Backend** | Node.js 22+, Express, Cookie-Parser |
-| **Database** | SQLite (`node:sqlite` `DatabaseSync`, WAL mode) |
+| **Database** | Neon PostgreSQL (`pg`) & SQLite (`node:sqlite`) with binary PNG storage |
 | **Image & Sketch DSP** | `sharp` (Pencil Dodge Filter & Evidence Sheets), `@resvg/resvg-js` |
-| **AI / Diffusion** | Stable Diffusion (`CRISYS.ipynb`), Hugging Face `FLUX.1-schnell`, Pollinations Flux, OpenAI / Gemini (optional) |
+| **AI / Diffusion** | Stable Diffusion (`CRISYS.ipynb`), Cloud `FLUX.1-schnell`, `SD 3.5 Turbo`, OpenAI / Gemini (optional) |
 
 ---
 
@@ -87,27 +89,6 @@ Witness Narrative / Structured Attributes
    - **Default Password**: `password`
 
 > **Optional AI Keys**: Configure `HF_TOKEN`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` in `.env` (see `.env.example`) or directly inside the **Engines & Keys** tab after signing in. Without external keys, the app works immediately using Cloud Flux Diffusion and the built-in Local Forensic Engine.
-
----
-
-## Free Cloud Deployment
-
-### Option 1: One-Click Deploy on Render (Free Node.js Web Service)
-This repository includes [`render.yaml`](./render.yaml) configured for Node 22.
-
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/sayan6823/CRISYS)
-
-1. Sign in to [Render](https://render.com) with your GitHub account.
-2. Click the **Deploy to Render** button above (or create a **New Blueprint / Web Service** pointing to `https://github.com/sayan6823/CRISYS`).
-3. **Enable Permanent Cloud Storage (Free)**:
-   - Create a free PostgreSQL database on [Neon](https://neon.tech) (free forever tier) or [Supabase](https://supabase.com).
-   - Copy its `postgresql://...` connection string and add `DATABASE_URL` under **Environment** in your Render service.
-   - All case chats, generated PNG images (`BYTEA`), and saved Suspect Registry records will now persist permanently across Render redeploys and sleeps.
-
-### Option 2: Hugging Face Spaces (Free Docker Space)
-This repository includes a [`Dockerfile`](./Dockerfile) pre-configured for port `7860`:
-1. Create a new **Docker Space** on [Hugging Face Spaces](https://huggingface.co/spaces).
-2. Connect/push this repository; the Space builds and exposes the fullstack workstation on port `7860`.
 
 ---
 
