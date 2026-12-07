@@ -147,16 +147,6 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
 
     if (selectId) {
       setActiveChatId(selectId);
-    } else if (list.length > 0 && !activeChatId) {
-      setActiveChatId(list[0].id);
-    } else if (list.length === 0) {
-      // Automatically initialize one ready case dossier on first login
-      const created = await apiRequest('/api/chats', {
-        method: 'POST',
-        body: JSON.stringify({ title: 'Forensic Case — Initial Intake' })
-      });
-      setChats([created.chat]);
-      setActiveChatId(created.chat.id);
     }
   };
 
@@ -183,19 +173,16 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
     }
   }, [activeChatId]);
 
-  const handleNewChat = async () => {
+  const handleNewChat = () => {
+    // Opens a fresh unsaved draft dossier without creating empty rows in DB until something is generated
     setErrorBanner('');
-    try {
-      const data = await apiRequest('/api/chats', {
-        method: 'POST',
-        body: JSON.stringify({})
-      });
-      await loadChats(data.chat.id);
-      setStructuredOverrides({});
-      setPromptInput('');
-    } catch (err) {
-      setErrorBanner(err.message);
-    }
+    setSuccessBanner('');
+    setActiveChatId(null);
+    setActiveChat(null);
+    setMessages([]);
+    setStructuredOverrides({});
+    setPromptInput('');
+    setEditingTitle(false);
   };
 
   const handleConfirmDelete = async () => {
@@ -206,14 +193,10 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
       setChats(remaining);
       setDeleteTarget(null);
       if (activeChatId === deleteTarget.id) {
-        if (remaining.length > 0) {
-          setActiveChatId(remaining[0].id);
-        } else {
-          setActiveChatId(null);
-          setActiveChat(null);
-          setMessages([]);
-          await loadChats();
-        }
+        setActiveChatId(null);
+        setActiveChat(null);
+        setMessages([]);
+        setStructuredOverrides({});
       }
     } catch (err) {
       setErrorBanner(err.message);
@@ -255,15 +238,17 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
 
   const handleGenerate = async (e) => {
     if (e) e.preventDefault();
-    if (!activeChatId || generating) return;
+    if (generating) return;
     const hasText = promptInput.trim().length > 0;
     const hasStruct = Object.values(structuredOverrides).some((v) => String(v || '').trim() !== '');
     if (!hasText && !hasStruct) return;
 
     setErrorBanner('');
+    setSuccessBanner('');
     setGenerating(true);
     try {
-      const data = await apiRequest(`/api/chats/${activeChatId}/generate`, {
+      const targetId = activeChatId || 'draft';
+      const data = await apiRequest(`/api/chats/${targetId}/generate`, {
         method: 'POST',
         body: JSON.stringify({
           prompt: promptInput,
@@ -276,8 +261,14 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
       setMessages((prev) => [...prev, data.userMessage, data.assistantMessage]);
       setStructuredOverrides({});
       setPromptInput('');
-      setActiveChat((prev) => (prev ? { ...prev, title: data.chatTitle, active_attributes: data.active_attributes } : prev));
-      await loadChats(activeChatId);
+      if (data.chat) {
+        setActiveChat(data.chat);
+        setActiveChatId(data.chat.id);
+        setTitleDraft(data.chat.title);
+      } else {
+        setActiveChat((prev) => (prev ? { ...prev, title: data.chatTitle, active_attributes: data.active_attributes } : prev));
+      }
+      await loadChats(data.chat?.id || activeChatId);
       setTimeout(() => threadEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
     } catch (err) {
       setErrorBanner(err.message);
@@ -365,6 +356,11 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
+          {filteredChats.length === 0 && (
+            <div className="p-4 text-xs text-[#64748B] leading-relaxed">
+              No saved case dossiers yet. Generate a composite sketch to save a case automatically.
+            </div>
+          )}
           {filteredChats.map((chat) => {
             const isActive = chat.id === activeChatId;
             return (
@@ -420,9 +416,9 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
 
       {/* Main Composite Studio */}
       <section className="flex-1 flex flex-col min-w-0">
-        {/* Case Top Control Bar */}
-        {activeChat && (
-          <div className="bg-white border-b border-[#CBD5E1] px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+        {/* Case Top Control Bar (shown in both Draft Intake and Active Saved Case) */}
+        <div className="bg-white border-b border-[#CBD5E1] px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          {activeChat ? (
             <div className="flex items-center gap-3 min-w-0">
               <span className="text-xs font-mono font-semibold px-2 py-1 rounded bg-[#0F1F38] text-white">
                 {activeChat.case_code}
@@ -460,43 +456,52 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                 <option value="CLOSED">CLOSED</option>
               </select>
             </div>
+          ) : (
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-xs font-mono font-semibold px-2 py-1 rounded bg-[#1E40AF] text-white">
+                NEW DRAFT DOSSIER
+              </span>
+              <span className="text-xs text-[#64748B] truncate">
+                Unsaved until first composite is generated
+              </span>
+            </div>
+          )}
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label className="flex items-center gap-1.5 text-xs text-[#334155] bg-[#F8FAFC] border border-[#CBD5E1] rounded px-2.5 py-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={usePencilFilter}
-                  onChange={(e) => {
-                    setUsePencilFilter(e.target.checked);
-                    onUpdateSettings?.({ apply_pencil_filter: e.target.checked });
-                  }}
-                  className="accent-[#0F1F38]"
-                />
-                <span className="font-mono text-[11px]">OpenCV Pencil DSP</span>
-              </label>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="flex items-center gap-1.5 text-xs text-[#334155] bg-[#F8FAFC] border border-[#CBD5E1] rounded px-2.5 py-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePencilFilter}
+                onChange={(e) => {
+                  setUsePencilFilter(e.target.checked);
+                  onUpdateSettings?.({ apply_pencil_filter: e.target.checked });
+                }}
+                className="accent-[#0F1F38]"
+              />
+              <span className="font-mono text-[11px]">OpenCV Pencil DSP</span>
+            </label>
 
-              <div className="flex items-center gap-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded px-2.5 py-1">
-                <Cpu className="w-3.5 h-3.5 text-[#475569]" />
-                <select
-                  value={engineOverride}
-                  onChange={(e) => {
-                    setEngineOverride(e.target.value);
-                    onUpdateSettings?.({ preferred_engine: e.target.value });
-                  }}
-                  className="text-xs font-mono bg-transparent text-[#0F1F38] focus:outline-none"
-                >
-                  <option value="auto">Engine: Agentic Auto (FLUX + Realistic SD)</option>
-                  <option value="aihorde-realistic">Engine: Cloud Realistic SD (No Key Needed)</option>
-                  <option value="hf-space-flux">Engine: Cloud FLUX.1-schnell (Free)</option>
-                  <option value="hf-space-sd35">Engine: Cloud SD 3.5 Turbo (Free)</option>
-                  <option value="local-forensic">Engine: Local Forensic (&lt;100ms)</option>
-                  <option value="hf-flux">Engine: HF Router FLUX (Token)</option>
-                  <option value="openai-image">Engine: OpenAI DALL-E 3</option>
-                </select>
-              </div>
+            <div className="flex items-center gap-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded px-2.5 py-1">
+              <Cpu className="w-3.5 h-3.5 text-[#475569]" />
+              <select
+                value={engineOverride}
+                onChange={(e) => {
+                  setEngineOverride(e.target.value);
+                  onUpdateSettings?.({ preferred_engine: e.target.value });
+                }}
+                className="text-xs font-mono bg-transparent text-[#0F1F38] focus:outline-none"
+              >
+                <option value="auto">Engine: Agentic Auto (FLUX + Realistic SD)</option>
+                <option value="aihorde-realistic">Engine: Cloud Realistic SD (No Key Needed)</option>
+                <option value="hf-space-flux">Engine: Cloud FLUX.1-schnell (Free)</option>
+                <option value="hf-space-sd35">Engine: Cloud SD 3.5 Turbo (Free)</option>
+                <option value="local-forensic">Engine: Local Forensic (&lt;100ms)</option>
+                <option value="hf-flux">Engine: HF Router FLUX (Token)</option>
+                <option value="openai-image">Engine: OpenAI DALL-E 3</option>
+              </select>
             </div>
           </div>
-        )}
+        </div>
 
         {errorBanner && (
           <div className="mx-5 mt-3 bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs px-4 py-2.5 rounded flex items-center justify-between">
@@ -522,7 +527,7 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
             <div className="max-w-3xl mx-auto bg-white border border-[#CBD5E1] rounded-md p-6 space-y-5">
               <div>
                 <div className="text-[11px] font-mono uppercase tracking-wider text-[#1E40AF] font-semibold">
-                  Case Intake Ready · {activeChat?.case_code}
+                  Case Intake Ready · {activeChat?.case_code || 'NEW DRAFT'}
                 </div>
                 <h2 className="text-lg font-semibold text-[#0F1F38] mt-1">
                   Enter Witness Description or Select a Forensic Preset

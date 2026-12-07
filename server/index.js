@@ -511,8 +511,12 @@ app.delete('/api/chats/:id', requireAuth, async (req, res) => {
 // ---------- COMPOSITE GENERATION & RETRY ----------
 app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
   try {
-    const chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
-    if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
+    const isDraft = req.params.id === 'draft';
+    let chat = null;
+    if (!isDraft) {
+      chat = await db.get('SELECT * FROM chats WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+      if (!chat) return res.status(404).json({ error: 'Case dossier not found.' });
+    }
 
     const { prompt = '', structuredOverrides = {}, engineOverride, applyPencilFilter } = req.body || {};
     const trimmedPrompt = String(prompt).trim();
@@ -522,29 +526,9 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
     }
 
     const settings = await getUserSettings(req.user.id);
-    const previousAttributes = JSON.parse(chat.active_attributes_json || '{}');
+    const previousAttributes = chat ? JSON.parse(chat.active_attributes_json || '{}') : {};
 
-    // 1. Persist user message
-    const userMsgId = crypto.randomUUID();
-    const tUser = new Date().toISOString();
-    const displayUserText =
-      trimmedPrompt ||
-      `Structured Forensic Profile: ${Object.entries(structuredOverrides)
-        .filter(([, v]) => v)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join(', ')}`;
-
-    await db.run(
-      `INSERT INTO messages (id, chat_id, role, content, attributes_json, created_at)
-       VALUES (?, ?, 'user', ?, ?, ?)`,
-      userMsgId,
-      chat.id,
-      displayUserText,
-      JSON.stringify(structuredOverrides || {}),
-      tUser
-    );
-
-    // 2. Run Agentic NLP + Prompt Condenser
+    // 1. Run Agentic NLP + Prompt Condenser
     const { attributes, condensedPrompt, trace } = await runForensicPromptAgents({
       text: trimmedPrompt,
       structuredOverrides,
@@ -552,7 +536,7 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
       settings
     });
 
-    // 3. Synthesize Image
+    // 2. Synthesize Image FIRST (so failed/aborted drafts never create empty chats in DB)
     const chosenEngine = engineOverride || settings.preferred_engine || 'auto';
     const usePencilFilter = applyPencilFilter !== undefined ? Boolean(applyPencilFilter) : Boolean(settings.apply_pencil_filter);
     const seed = Math.floor(100000 + Math.random() * 899999);
@@ -574,13 +558,57 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
       summary: `Composite rendered via ${synth.engine} (Seed ${synth.seed})`
     });
 
-    // 4. Persist generated image bytes in DB + local cache
+    // 3. Persist new chat ONLY now that synthesis succeeded
+    const tUser = new Date().toISOString();
+    const tAssistant = new Date(Date.now() + 2).toISOString();
+
+    if (isDraft) {
+      const newChatId = crypto.randomUUID();
+      const caseCode = generateCaseCode();
+      const autoTitle = trimmedPrompt
+        ? trimmedPrompt.length > 48
+          ? `${trimmedPrompt.slice(0, 48)}...`
+          : trimmedPrompt
+        : `Forensic Case ${caseCode}`;
+
+      await db.run(
+        `INSERT INTO chats (id, user_id, case_code, title, status, active_attributes_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`,
+        newChatId,
+        req.user.id,
+        caseCode,
+        autoTitle,
+        JSON.stringify(attributes),
+        tUser,
+        tAssistant
+      );
+      chat = await db.get('SELECT * FROM chats WHERE id = ?', newChatId);
+    }
+
+    // 4. Persist user + assistant messages & generated image bytes
+    const userMsgId = crypto.randomUUID();
+    const displayUserText =
+      trimmedPrompt ||
+      `Structured Forensic Profile: ${Object.entries(structuredOverrides)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ')}`;
+
+    await db.run(
+      `INSERT INTO messages (id, chat_id, role, content, attributes_json, created_at)
+       VALUES (?, ?, 'user', ?, ?, ?)`,
+      userMsgId,
+      chat.id,
+      displayUserText,
+      JSON.stringify(structuredOverrides || {}),
+      tUser
+    );
+
     const imageId = crypto.randomUUID();
     const fileName = `${imageId}.png`;
     fs.writeFileSync(path.join(STORAGE_DIR, fileName), synth.buffer);
 
     const assistantMsgId = crypto.randomUUID();
-    const tAssistant = new Date(Date.now() + 2).toISOString();
     const assistantSummary = `Forensic composite generated for ${attributes.gender !== 'unspecified' ? attributes.gender : 'subject'} (${attributes.ageGroup}). Condensed descriptor: "${condensedPrompt}"`;
 
     await db.run(
@@ -613,16 +641,18 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
     );
 
     let nextTitle = chat.title;
-    if (chat.title.startsWith('Forensic Case ') && trimmedPrompt) {
+    if (!isDraft && chat.title.startsWith('Forensic Case ') && trimmedPrompt) {
       nextTitle = trimmedPrompt.length > 48 ? `${trimmedPrompt.slice(0, 48)}...` : trimmedPrompt;
     }
-    await db.run(
-      'UPDATE chats SET active_attributes_json = ?, title = ?, updated_at = ? WHERE id = ?',
-      JSON.stringify(attributes),
-      nextTitle,
-      tAssistant,
-      chat.id
-    );
+    if (!isDraft) {
+      await db.run(
+        'UPDATE chats SET active_attributes_json = ?, title = ?, updated_at = ? WHERE id = ?',
+        JSON.stringify(attributes),
+        nextTitle,
+        tAssistant,
+        chat.id
+      );
+    }
 
     const userMessage = await db.get('SELECT * FROM messages WHERE id = ?', userMsgId);
     const assistantMessage = await db.get('SELECT * FROM messages WHERE id = ?', assistantMsgId);
@@ -633,6 +663,11 @@ app.post('/api/chats/:id/generate', requireAuth, async (req, res) => {
     );
 
     res.json({
+      chat: {
+        ...chat,
+        title: nextTitle,
+        active_attributes: attributes
+      },
       chatTitle: nextTitle,
       active_attributes: attributes,
       userMessage: {
