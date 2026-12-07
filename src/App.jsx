@@ -16,6 +16,17 @@ export default function App() {
   const fetchSession = async () => {
     try {
       const data = await apiRequest('/api/auth/me');
+      const tabActive = sessionStorage.getItem('crisys_tab_active') === '1';
+
+      // If user chose NOT to remain signed in and opened a new tab/reopened browser, show signed-out homepage by default
+      if (!data.rememberMe && !tabActive) {
+        await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
+        setUser(null);
+        setSettings(null);
+        return;
+      }
+
+      sessionStorage.setItem('crisys_tab_active', '1');
       setUser(data.user);
       setSettings(data.settings);
       if (data.storageMode) {
@@ -39,6 +50,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    sessionStorage.removeItem('crisys_tab_active');
     await apiRequest('/api/auth/logout', { method: 'POST' });
     setUser(null);
     setSettings(null);

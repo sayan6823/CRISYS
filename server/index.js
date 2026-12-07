@@ -163,7 +163,7 @@ async function getSessionUser(req) {
   if (!token) return null;
 
   const row = await db.get(
-    `SELECT u.id, u.username, u.full_name, u.rank, u.badge_id, u.role, s.expires_at
+    `SELECT u.id, u.username, u.full_name, u.rank, u.badge_id, u.role, s.expires_at, s.remember_me
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token = ?`,
@@ -243,7 +243,7 @@ app.get('/api/public/samples/:fileName', (req, res) => {
 // ---------- AUTH ENDPOINTS ----------
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { username, password } = req.body || {};
+    const { username, password, rememberMe = false, verifyOnly = false } = req.body || {};
     if (!username || !password) {
       return res.status(400).json({ error: 'Username and password are required.' });
     }
@@ -253,23 +253,34 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid officer credentials. Verify Officer ID and passkey.' });
     }
 
+    if (verifyOnly) {
+      return res.json({ verified: true });
+    }
+
+    const persistSession = Boolean(rememberMe);
     const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const ttlMs = persistSession ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
     await db.run(
-      'INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT INTO sessions (token, user_id, remember_me, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
       token,
       user.id,
+      persistSession ? 1 : 0,
       expiresAt,
       new Date().toISOString()
     );
 
-    res.cookie('crisys_session', token, {
+    const cookieOpts = {
       httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000
-    });
+      sameSite: 'lax'
+    };
+    if (persistSession) {
+      cookieOpts.maxAge = ttlMs;
+    }
+    res.cookie('crisys_session', token, cookieOpts);
 
     res.json({
+      rememberMe: persistSession,
       user: {
         id: user.id,
         username: user.username,
@@ -297,6 +308,7 @@ app.post('/api/auth/logout', async (req, res) => {
 app.get('/api/auth/me', requireAuth, async (req, res) => {
   const settings = await getUserSettings(req.user.id);
   res.json({
+    rememberMe: Boolean(req.user.remember_me),
     user: {
       id: req.user.id,
       username: req.user.username,

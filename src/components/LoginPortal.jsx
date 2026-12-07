@@ -44,10 +44,11 @@ const ARCHITECTURE_BLOCKS = [
 ];
 
 export default function LoginPortal({ onAuthenticated }) {
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('password');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [askStaySignedIn, setAskStaySignedIn] = useState(false);
 
   const [samples, setSamples] = useState([]);
   const [slideIdx, setSlideIdx] = useState(0);
@@ -72,12 +73,32 @@ export default function LoginPortal({ onAuthenticated }) {
     setError('');
     setLoading(true);
     try {
+      await apiRequest('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password, verifyOnly: true })
+      });
+      setAskStaySignedIn(true);
+    } catch (err) {
+      setError(err.message || 'Authentication failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const completeLogin = async (rememberMe) => {
+    setError('');
+    setLoading(true);
+    try {
       const data = await apiRequest('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ username, password, rememberMe })
       });
+      sessionStorage.setItem('crisys_tab_active', '1');
+      setPassword('');
+      setAskStaySignedIn(false);
       onAuthenticated(data.user);
     } catch (err) {
+      setAskStaySignedIn(false);
       setError(err.message || 'Authentication failed.');
     } finally {
       setLoading(false);
@@ -305,7 +326,7 @@ export default function LoginPortal({ onAuthenticated }) {
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleSubmit} autoComplete="off" data-lpignore="true" data-1p-ignore="true" className="p-5 space-y-4">
               {error && (
                 <div className="flex items-start gap-2 bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs p-3 rounded">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -314,13 +335,17 @@ export default function LoginPortal({ onAuthenticated }) {
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="username">
+                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="officer_id_input">
                   Officer Username / ID
                 </label>
                 <input
-                  id="username"
+                  id="officer_id_input"
+                  name="officer_id_input"
                   type="text"
-                  autoComplete="username"
+                  autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded focus:outline-none focus:border-[#1D4ED8] focus:ring-1 focus:ring-[#1D4ED8]"
@@ -330,13 +355,17 @@ export default function LoginPortal({ onAuthenticated }) {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="password">
+                <label className="block text-xs font-semibold text-[#1E293B] mb-1" htmlFor="officer_passkey_input">
                   Access Passkey
                 </label>
                 <input
-                  id="password"
+                  id="officer_passkey_input"
+                  name="officer_passkey_input"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded focus:outline-none focus:border-[#1D4ED8] focus:ring-1 focus:ring-[#1D4ED8]"
@@ -382,6 +411,50 @@ export default function LoginPortal({ onAuthenticated }) {
           </div>
         </aside>
       </main>
+      {/* Session Persistence Prompt Modal ("Remain Signed In or Not") */}
+      {askStaySignedIn && (
+        <div className="fixed inset-0 bg-[#091426]/65 flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#CBD5E1] rounded-md max-w-md w-full shadow-lg overflow-hidden">
+            <div className="bg-[#0F1F38] text-white px-5 py-3.5 border-b border-[#1E293B]">
+              <div className="text-[11px] font-mono text-[#FBBF24] uppercase tracking-wider">
+                SESSION PERSISTENCE PROMPT
+              </div>
+              <h3 className="text-base font-semibold mt-0.5">Remain Signed In on This Browser?</h3>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-[#334155] leading-relaxed">
+                Choose whether to keep your CRISYS session signed in when you reopen the website next time, or sign out automatically when you close this tab/browser (default). Credentials are never saved to the browser password manager.
+              </p>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => completeLogin(false)}
+                  className="w-full py-2.5 px-4 bg-[#0F1F38] hover:bg-[#162B4D] text-white text-xs font-semibold rounded cursor-pointer disabled:opacity-60"
+                >
+                  No — Sign Out Automatically When Closed (Default)
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => completeLogin(true)}
+                  className="w-full py-2.5 px-4 bg-white hover:bg-[#F8FAFC] text-[#0F1F38] border border-[#CBD5E1] text-xs font-semibold rounded cursor-pointer disabled:opacity-60"
+                >
+                  Yes — Keep Me Signed In Next Time
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setAskStaySignedIn(false)}
+                className="w-full text-[11px] text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -86,6 +86,7 @@ export const db = {
         CREATE TABLE IF NOT EXISTS sessions (
           token TEXT PRIMARY KEY,
           user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          remember_me INTEGER NOT NULL DEFAULT 0,
           expires_at TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT ''
         );
@@ -153,6 +154,8 @@ export const db = {
           gemini_key TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL DEFAULT ''
         );
+
+        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS remember_me INTEGER NOT NULL DEFAULT 0;
       `);
     } else {
       sqliteConn.exec(`
@@ -171,6 +174,7 @@ export const db = {
         CREATE TABLE IF NOT EXISTS sessions (
           token TEXT PRIMARY KEY,
           user_id INTEGER NOT NULL,
+          remember_me INTEGER NOT NULL DEFAULT 0,
           expires_at TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -254,6 +258,10 @@ export const db = {
       const srCols = sqliteConn.prepare('PRAGMA table_info(suspect_registry)').all().map((c) => c.name);
       if (!srCols.includes('sketch_data')) {
         sqliteConn.exec('ALTER TABLE suspect_registry ADD COLUMN sketch_data BLOB;');
+      }
+      const sessCols = sqliteConn.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+      if (!sessCols.includes('remember_me')) {
+        sqliteConn.exec('ALTER TABLE sessions ADD COLUMN remember_me INTEGER NOT NULL DEFAULT 0;');
       }
     }
 
