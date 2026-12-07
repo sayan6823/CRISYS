@@ -64,10 +64,10 @@ export async function applyPencilSketchFilter(inputBuffer) {
     const g = src[i];
     const b = inv[i * invChannels];
     const denom = Math.max(1, 255 - b);
-    let dodged = Math.min(255, Math.round((g * 255) / denom));
-    // Subtle archival contrast curve so midtones look like graphite strokes
-    dodged = Math.max(18, Math.min(249, Math.round(Math.pow(dodged / 255, 1.3) * 247)));
-    out[i] = dodged;
+    const dodged = Math.min(255, Math.round((g * 255) / denom));
+    // Blend 68% graphite dodge + 32% original tonal luminance to preserve beard/eye shading
+    const blended = Math.round(dodged * 0.68 + g * 0.32);
+    out[i] = Math.max(14, Math.min(250, Math.round(Math.pow(blended / 255, 1.18) * 248)));
   }
 
   return sharp(out, { raw: { width, height, channels: 1 } })
@@ -438,6 +438,19 @@ export async function renderForensicSketchPng(attributes = {}, seed = 104729, op
         <path d="M ${cx - 44} ${topY + 18} Q ${cx + 35} ${topY + 12}, ${cx + halfW + 12} ${cy - 35}" fill="none" stroke="${hairHighlight}" stroke-width="3" opacity="0.65"/>
         <path d="M ${cx - 52} ${topY + 28} Q ${cx - halfW - 10} ${cy + 20}, ${cx - halfW - waveOffset} ${bottomHairY - 40}" fill="none" stroke="${hairHighlight}" stroke-width="2.5" opacity="0.55"/>
         <path d="M ${cx + 42} ${topY + 24} Q ${cx + halfW + 16} ${cy + 28}, ${cx + halfW + waveOffset} ${bottomHairY - 35}" fill="none" stroke="${hairHighlight}" stroke-width="2.5" opacity="0.55"/>
+      </g>
+    `;
+  } else if (hairStyle.includes('buzz') || hairStyle.includes('crop')) {
+    hairSvg = `
+      <g opacity="0.9">
+        <path d="M ${cx - halfW + 3} ${cy - 44}
+                 C ${cx - halfW + 2} ${topY + 18}, ${cx - 72} ${topY + 4}, ${cx} ${topY + 2}
+                 C ${cx + 72} ${topY + 4}, ${cx + halfW - 2} ${topY + 18}, ${cx + halfW - 3} ${cy - 44}
+                 Q ${cx + halfW - 14} ${topY + 42}, ${cx} ${topY + 40}
+                 Q ${cx - halfW + 14} ${topY + 42}, ${cx - halfW + 3} ${cy - 44} Z"
+              fill="${hairInk}" stroke="#15171B" stroke-width="1.3"/>
+        <path d="M ${cx - halfW + 16} ${topY + 24} Q ${cx} ${topY + 12}, ${cx + halfW - 16} ${topY + 24}"
+              fill="none" stroke="${hairHighlight}" stroke-width="1.5" stroke-dasharray="2 3" opacity="0.65"/>
       </g>
     `;
   } else if (hairStyle.includes('receding')) {

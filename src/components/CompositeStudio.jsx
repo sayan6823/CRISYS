@@ -291,9 +291,7 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
     setErrorBanner('');
     setRetryingImageId(image.id);
     try {
-      const targetEngine =
-        altEngine ||
-        (image.engine === 'pollinations-flux' ? 'pollinations-flux' : engineOverride);
+      const targetEngine = altEngine || engineOverride;
 
       const data = await apiRequest(`/api/images/${image.id}/retry`, {
         method: 'POST',
@@ -487,10 +485,11 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                   }}
                   className="text-xs font-mono bg-transparent text-[#0F1F38] focus:outline-none"
                 >
-                  <option value="auto">Engine: Agentic Auto (Hybrid)</option>
+                  <option value="auto">Engine: Agentic Auto (FLUX.1 + SD 3.5)</option>
+                  <option value="hf-space-flux">Engine: Cloud FLUX.1-schnell (Free)</option>
+                  <option value="hf-space-sd35">Engine: Cloud SD 3.5 Turbo (Free)</option>
                   <option value="local-forensic">Engine: Local Forensic (&lt;100ms)</option>
-                  <option value="pollinations-flux">Engine: Cloud Flux Diffusion</option>
-                  <option value="hf-flux">Engine: HF FLUX.1-schnell</option>
+                  <option value="hf-flux">Engine: HF Router FLUX (Token)</option>
                   <option value="openai-image">Engine: OpenAI DALL-E 3</option>
                 </select>
               </div>
@@ -650,9 +649,9 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                       {(msg.images || []).map((img, idx) => {
                         const isRetryingThis = retryingImageId === img.id;
                         const altEngine =
-                          img.engine === 'local-forensic' ? 'pollinations-flux' : 'local-forensic';
+                          img.engine === 'hf-space-flux' ? 'hf-space-sd35' : 'hf-space-flux';
                         const altLabel =
-                          img.engine === 'local-forensic' ? 'Try Cloud Flux' : 'Try Local Engine';
+                          img.engine === 'hf-space-flux' ? 'Try SD 3.5 Turbo' : 'Try FLUX.1 Cloud';
 
                         return (
                           <div
@@ -681,6 +680,11 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
                                 <span className="truncate">{img.model_label}</span>
                                 <span>SEED {img.seed}</span>
                               </div>
+                              {String(img.model_label || '').includes('Fallback') && (
+                                <div className="text-[10px] text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B] rounded px-2 py-1 leading-snug">
+                                  Public cloud AI quota temporarily busy — add a free HuggingFace token in <strong>Engines &amp; Keys</strong> for unlimited fast FLUX.1 portraits.
+                                </div>
+                              )}
 
                               <div className="grid grid-cols-2 gap-1.5">
                                 <a

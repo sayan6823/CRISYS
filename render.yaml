@@ -13,3 +13,5 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
+      - key: HF_TOKEN
+        sync: false

@@ -140,6 +140,7 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
 
   // Hair Style
   if (/\bafro|tightly curled\b/.test(lower)) setAttr('hairStyle', 'short tightly curled afro');
+  else if (/\bbuzz\s*cut|buzzed|crew\s*cut|cropped\b/.test(lower)) setAttr('hairStyle', 'short buzz cut');
   else if (/\bfade\b/.test(lower) && /wavy/.test(lower)) setAttr('hairStyle', 'fade haircut with wavy top flowing right');
   else if (/\bfade\b/.test(lower)) setAttr('hairStyle', 'short fade');
   else if (/\bmedium[- ]length wavy|wavy hair parted\b/.test(lower)) setAttr('hairStyle', 'medium-length wavy parted to the side');
@@ -158,10 +159,10 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
     /\bclean[- ]shaven\b/.test(lower)
   ) {
     setAttr('facialHair', 'none');
+  } else if (/\b(chin[- ]?strap|heavy beard|full beard|thick beard|dense beard|khabib)\b/.test(lower)) {
+    setAttr('facialHair', 'heavy full beard');
   } else if (/\bneatly trimmed.*beard|trimmed beard|short beard\b/.test(lower)) {
     setAttr('facialHair', 'neatly trimmed medium beard');
-  } else if (/\bheavy beard|full beard|thick beard\b/.test(lower)) {
-    setAttr('facialHair', 'heavy full beard');
   } else if (/\bstubble\b/.test(lower)) {
     setAttr('facialHair', 'light stubble');
   } else if (/\bgoatee\b/.test(lower)) {
@@ -207,6 +208,7 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
   if (/\bscar\b/.test(lower)) miscList.push('facial scar');
   if (/\bmole\b/.test(lower)) miscList.push('cheek mole');
   if (/\bfreckles\b/.test(lower)) miscList.push('freckles');
+  if (/\bcauliflower ear\b/.test(lower)) miscList.push('cauliflower ear');
   if (/\blong eyelashes\b/.test(lower)) miscList.push('long eyelashes');
   if (/\baskew\b/.test(lower)) miscList.push('glasses slightly askew');
   if (miscList.length > 0) setAttr('misc', miscList.join(', '));
@@ -344,9 +346,13 @@ export async function runForensicPromptAgents({
     ? 'wearing collared jacket'
     : 'wearing neutral collared shirt';
 
+  const cleanRaw = String(text || '').replace(/\s+/g, ' ').trim();
+  const isRefinement = isIncrementalRefinement(lowerRaw, previousAttributes);
+  const rawSubjectCue = !isRefinement && cleanRaw ? cleanRaw.slice(0, 260) : '';
+
   const parts = [
-    finalAttributes.sketchType || 'ultra-natural black and white pencil forensic face portrait',
-    'front-facing police composite sketch on clean archival white paper, detailed graphite shading',
+    'forensic police pencil sketch portrait on clean white archival paper, realistic charcoal and graphite shading, front-facing headshot',
+    rawSubjectCue ? `subject description: ${rawSubjectCue}` : '',
     finalAttributes.gender !== 'unspecified' ? `${finalAttributes.gender} subject` : '',
     finalAttributes.ageGroup ? `age ${finalAttributes.ageGroup}` : '',
     hasGlasses ? `clearly wearing ${finalAttributes.glasses}` : 'no glasses, bare unobstructed eyes, without eyeglasses',
@@ -364,7 +370,6 @@ export async function runForensicPromptAgents({
     clothingCue
   ].filter(Boolean);
 
-  // If user gave a rich narrative and overrides were sparse, append key phrasing for higher fidelity
   const condensedPrompt = parts.join(', ');
 
   trace.push({
@@ -382,9 +387,101 @@ export async function runForensicPromptAgents({
   };
 }
 
+async function callGradioImageSpace(baseUrl, dataPayload, hfToken = '', timeoutMs = 38000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers = { 'Content-Type': 'application/json' };
+  if (hfToken) headers.Authorization = `Bearer ${hfToken}`;
+
+  try {
+    const startResp = await fetch(`${baseUrl}/gradio_api/call/infer`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ data: dataPayload }),
+      signal: controller.signal
+    });
+    if (!startResp.ok) return null;
+    const { event_id } = await startResp.json();
+    if (!event_id) return null;
+
+    const sseResp = await fetch(`${baseUrl}/gradio_api/call/infer/${event_id}`, {
+      headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined,
+      signal: controller.signal
+    });
+    if (!sseResp.ok) return null;
+    const sseText = await sseResp.text();
+    const lines = sseText.split(/\r?\n/);
+    let isComplete = false;
+    for (const line of lines) {
+      if (line.startsWith('event: complete')) {
+        isComplete = true;
+      } else if (isComplete && line.startsWith('data: ')) {
+        const parsed = JSON.parse(line.slice(6));
+        const fileObj = Array.isArray(parsed) ? parsed[0] : parsed;
+        const imgUrl = fileObj?.url || (fileObj?.path ? `${baseUrl}/gradio_api/file=${fileObj.path}` : null);
+        if (!imgUrl) return null;
+        const imgResp = await fetch(imgUrl, { signal: controller.signal });
+        if (!imgResp.ok) return null;
+        return Buffer.from(await imgResp.arrayBuffer());
+      }
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAiHordeImage(prompt, negativePrompt, seed, timeoutMs = 40000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const submitResp = await fetch('https://aihorde.net/api/v2/generate/async', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: '0000000000' },
+      body: JSON.stringify({
+        prompt: `${prompt} ### ${negativePrompt}`,
+        params: {
+          width: 512,
+          height: 640,
+          steps: 18,
+          sampler_name: 'k_euler_a',
+          seed: String(seed),
+          n: 1
+        },
+        models: ['AlbedoBase XL (SDXL)', 'Deliberate', 'stable_diffusion']
+      }),
+      signal: controller.signal
+    });
+    if (!submitResp.ok) return null;
+    const { id } = await submitResp.json();
+    if (!id) return null;
+
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 2200));
+      const chk = await fetch(`https://aihorde.net/api/v2/generate/check/${id}`, {
+        signal: controller.signal
+      }).then((r) => r.json());
+      if (chk?.faulted) return null;
+      if (chk?.done) {
+        const status = await fetch(`https://aihorde.net/api/v2/generate/status/${id}`, {
+          signal: controller.signal
+        }).then((r) => r.json());
+        const imgUrl = status?.generations?.[0]?.img;
+        if (!imgUrl) return null;
+        const imgResp = await fetch(imgUrl, { signal: controller.signal });
+        if (!imgResp.ok) return null;
+        return Buffer.from(await imgResp.arrayBuffer());
+      }
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Agent Step 3: Multi-Engine Fast Image Synthesizer
- * Supports: auto, local-forensic, pollinations-flux, hf-flux, openai-image
+ * Supports: auto, hf-space-flux, hf-space-sd35, pollinations-flux, hf-flux, openai-image, local-forensic
  */
 export async function synthesizeCompositeImage({
   condensedPrompt,
@@ -397,56 +494,77 @@ export async function synthesizeCompositeImage({
   const tStart = Date.now();
   const hfToken = settings?.hf_token || process.env.HF_TOKEN;
   const openaiKey = settings?.openai_key || process.env.OPENAI_API_KEY;
+  const hasGlasses =
+    Boolean(attributes?.glasses) &&
+    attributes.glasses !== 'none' &&
+    !/\b(no|none|without|remove)\b/i.test(attributes.glasses);
+
+  const negativePrompt = [
+    'cartoon, anime, 3d render, deformed, blurry, watermark, text, signature, multiple faces, shirtless',
+    !hasGlasses ? 'glasses, eyeglasses, spectacles, sunglasses, eyewear, frames' : ''
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   // Determine target engine order
   let resolvedOrder = [];
   if (engine === 'local-forensic') {
     resolvedOrder = ['local-forensic'];
   } else if (engine === 'hf-flux') {
-    resolvedOrder = ['hf-flux', 'local-forensic'];
+    resolvedOrder = ['hf-flux', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
   } else if (engine === 'openai-image') {
-    resolvedOrder = ['openai-image', 'local-forensic'];
+    resolvedOrder = ['openai-image', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
+  } else if (engine === 'hf-space-sd35') {
+    resolvedOrder = ['hf-space-sd35', 'hf-space-flux', 'local-forensic'];
+  } else if (engine === 'hf-space-flux') {
+    resolvedOrder = ['hf-space-flux', 'hf-space-sd35', 'local-forensic'];
   } else if (engine === 'pollinations-flux') {
-    resolvedOrder = ['pollinations-flux', 'local-forensic'];
+    resolvedOrder = ['pollinations-flux', 'hf-space-flux', 'hf-space-sd35', 'local-forensic'];
   } else {
-    // 'auto' — Hybrid Agentic Auto: configured cloud keys -> Pollinations Flux -> Local Forensic Fallback
+    // 'auto' — Hybrid Agentic Auto: configured keys -> HF FLUX.1-schnell -> Pollinations -> SD 3.5 Turbo -> AI Horde -> Local Forensic
     if (hfToken) resolvedOrder.push('hf-flux');
     if (openaiKey) resolvedOrder.push('openai-image');
-    resolvedOrder.push('pollinations-flux', 'local-forensic');
+    resolvedOrder.push('hf-space-flux', 'pollinations-flux', 'hf-space-sd35', 'aihorde-sdxl', 'local-forensic');
   }
 
   for (const target of resolvedOrder) {
     try {
       if (target === 'hf-flux' && hfToken) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 16000);
-        try {
-          const resp = await fetch('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${hfToken}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              inputs: `${condensedPrompt}, seed ${seed}`,
-              parameters: { num_inference_steps: 4, width: 768, height: 896 }
-            }),
-            signal: controller.signal
-          });
-          if (resp.ok) {
-            const rawBuf = Buffer.from(await resp.arrayBuffer());
-            const finalBuf = applyPencilFilter ? await applyPencilSketchFilter(rawBuf) : rawBuf;
-            return {
-              buffer: finalBuf,
-              engine: 'hf-flux',
-              modelLabel: applyPencilFilter ? 'HF FLUX.1-schnell + OpenCV Pencil DSP' : 'HF FLUX.1-schnell',
-              sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
-              seed,
-              latencyMs: Date.now() - tStart
-            };
+        const hfModels = [
+          { id: 'black-forest-labs/FLUX.1-schnell', label: 'HF FLUX.1-schnell' },
+          { id: 'stabilityai/stable-diffusion-xl-base-1.0', label: 'HF SDXL 1.0' }
+        ];
+        for (const m of hfModels) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 18000);
+          try {
+            const resp = await fetch(`https://router.huggingface.co/hf-inference/models/${m.id}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                inputs: `${condensedPrompt}, seed ${seed}`,
+                parameters: { negative_prompt: negativePrompt, num_inference_steps: 4, width: 768, height: 896 }
+              }),
+              signal: controller.signal
+            });
+            if (resp.ok) {
+              const rawBuf = Buffer.from(await resp.arrayBuffer());
+              const finalBuf = applyPencilFilter ? await applyPencilSketchFilter(rawBuf) : rawBuf;
+              return {
+                buffer: finalBuf,
+                engine: 'hf-flux',
+                modelLabel: applyPencilFilter ? `${m.label} + OpenCV Pencil DSP` : m.label,
+                sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
+                seed,
+                latencyMs: Date.now() - tStart
+              };
+            }
+          } finally {
+            clearTimeout(timer);
           }
-        } finally {
-          clearTimeout(timer);
         }
       }
 
@@ -484,6 +602,67 @@ export async function synthesizeCompositeImage({
           }
         } finally {
           clearTimeout(timer);
+        }
+      }
+
+      if (target === 'hf-space-flux') {
+        const rawBuf = await callGradioImageSpace(
+          'https://black-forest-labs-flux-1-schnell.hf.space',
+          [condensedPrompt, seed, false, 768, 896, 4],
+          hfToken,
+          38000
+        );
+        if (rawBuf && rawBuf.length > 4000) {
+          const finalBuf = applyPencilFilter
+            ? await applyPencilSketchFilter(rawBuf)
+            : await (await import('sharp')).default(rawBuf).resize(768, 896, { fit: 'cover' }).png().toBuffer();
+          return {
+            buffer: finalBuf,
+            engine: 'hf-space-flux',
+            modelLabel: applyPencilFilter ? 'Cloud FLUX.1-schnell + Pencil DSP' : 'Cloud FLUX.1-schnell',
+            sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
+            seed,
+            latencyMs: Date.now() - tStart
+          };
+        }
+      }
+
+      if (target === 'hf-space-sd35') {
+        const rawBuf = await callGradioImageSpace(
+          'https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space',
+          [condensedPrompt, negativePrompt, seed, false, 768, 896, 0, 4],
+          hfToken,
+          38000
+        );
+        if (rawBuf && rawBuf.length > 4000) {
+          const finalBuf = applyPencilFilter
+            ? await applyPencilSketchFilter(rawBuf)
+            : await (await import('sharp')).default(rawBuf).resize(768, 896, { fit: 'cover' }).png().toBuffer();
+          return {
+            buffer: finalBuf,
+            engine: 'hf-space-sd35',
+            modelLabel: applyPencilFilter ? 'Cloud SD 3.5 Turbo + Pencil DSP' : 'Cloud SD 3.5 Turbo',
+            sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
+            seed,
+            latencyMs: Date.now() - tStart
+          };
+        }
+      }
+
+      if (target === 'aihorde-sdxl') {
+        const rawBuf = await callAiHordeImage(condensedPrompt, negativePrompt, seed, 28000);
+        if (rawBuf && rawBuf.length > 4000) {
+          const finalBuf = applyPencilFilter
+            ? await applyPencilSketchFilter(rawBuf)
+            : await (await import('sharp')).default(rawBuf).resize(768, 896, { fit: 'cover' }).png().toBuffer();
+          return {
+            buffer: finalBuf,
+            engine: 'aihorde-sdxl',
+            modelLabel: applyPencilFilter ? 'Cloud AI Horde SDXL + Pencil DSP' : 'Cloud AI Horde SDXL',
+            sketchMode: applyPencilFilter ? 'graphite_pencil' : 'raw_ai',
+            seed,
+            latencyMs: Date.now() - tStart
+          };
         }
       }
 
@@ -536,7 +715,7 @@ export async function synthesizeCompositeImage({
   return {
     buffer: buf,
     engine: 'local-forensic',
-    modelLabel: 'CRISYS Local Forensic Engine v2 (Fallback)',
+    modelLabel: 'CRISYS Local Forensic Engine v2 (Cloud Quota Fallback)',
     sketchMode: 'graphite_pencil',
     seed,
     latencyMs: Date.now() - tStart
