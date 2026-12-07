@@ -3,8 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
+import dotenv from 'dotenv';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+dotenv.config({ path: path.join(ROOT_DIR, '.env.local') });
+dotenv.config({ path: path.join(ROOT_DIR, '.env') });
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const STORAGE_DIR = path.join(ROOT_DIR, 'storage', 'generated');
 export const REGISTRY_DIR = path.join(ROOT_DIR, 'storage', 'registry');

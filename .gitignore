@@ -1,9 +1,13 @@
 node_modules/
 dist/
 .env
+.env.local
+.env.*.local
+.neon/
 data/crisys.db
 data/crisys.db-*
 storage/generated/
 storage/registry/
 storage/samples/
 *.log
+.neon
