@@ -23,12 +23,41 @@ const DEFAULT_ATTRIBUTES = {
 };
 
 /**
+ * Determines whether the incoming witness prompt is an incremental edit to the
+ * previous subject (e.g., "add round glasses", "make beard heavier") rather than
+ * a brand-new full subject description. Prevents stale attributes like glasses
+ * from leaking across unrelated descriptions in the same chat.
+ */
+function isIncrementalRefinement(lower, previousAttributes = {}) {
+  if (!previousAttributes || Object.keys(previousAttributes).length === 0) return false;
+  const hasRefinementVerb =
+    /^(add|remove|delete|change|make|switch|replace|update|give|put|take off|without|keep|also|now)\b/.test(
+      lower.trim()
+    ) || /\b(instead|make him|make her|remove the|take off|switch to|add a|add the)\b/.test(lower);
+
+  const identitySignals = [
+    /\b(man|male|woman|female|teenager|boy|girl|gentleman|lady)\b/.test(lower),
+    /\b(oval|round|square|heart|angular|long)\s*(face|cheek)/.test(lower) || /\boval\b/.test(lower),
+    /\b(hair|afro|fade|bald|receding)\b/.test(lower),
+    /\b(early 20s|late 20s|early 30s|30s|40s|50s|60s|teen|middle[- ]aged)\b/.test(lower),
+    /\b(african|asian|caucasian|european|hispanic|indian|middle eastern)\b/.test(lower)
+  ].filter(Boolean).length;
+
+  // If 3+ core identity blocks are restated, treat as a fresh subject description
+  if (identitySignals >= 3 && !/^(update|modify|keep)\b/.test(lower.trim())) {
+    return false;
+  }
+  return hasRefinementVerb || identitySignals <= 1;
+}
+
+/**
  * Deterministic zero-latency NLP Witness Statement Parser & Context Merger.
  * Handles both full initial statements and incremental follow-up refinements.
  */
 function parseWithLocalNLP(text, previousAttributes = {}) {
   const lower = String(text || '').toLowerCase();
-  const merged = { ...DEFAULT_ATTRIBUTES, ...previousAttributes };
+  const incremental = isIncrementalRefinement(lower, previousAttributes);
+  const merged = incremental ? { ...DEFAULT_ATTRIBUTES, ...previousAttributes } : { ...DEFAULT_ATTRIBUTES };
   const changes = [];
 
   const setAttr = (key, value) => {
@@ -121,10 +150,15 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
   else if (/\bshort curly\b/.test(lower)) setAttr('hairStyle', 'short curly');
   else if (/\bwavy\b/.test(lower)) setAttr('hairStyle', 'medium wavy');
 
-  // Facial Hair (including explicit removal commands)
-  if (/\b(no beard|remove beard|clean[- ]shaven|without beard|no facial hair)\b/.test(lower)) {
+  // Facial Hair (negation checked first so "no beard" / "without mustache" never triggers positive matches)
+  if (
+    /\b(no|not having|without|remove|never|clean[- ]shaven)\s+(?:\w+\s+){0,2}(beard|facial hair|mustache|moustache|goatee|stubble)\b/.test(
+      lower
+    ) ||
+    /\bclean[- ]shaven\b/.test(lower)
+  ) {
     setAttr('facialHair', 'none');
-  } else if (/\bneatly trimmed.*beard|trimmed beard\b/.test(lower)) {
+  } else if (/\bneatly trimmed.*beard|trimmed beard|short beard\b/.test(lower)) {
     setAttr('facialHair', 'neatly trimmed medium beard');
   } else if (/\bheavy beard|full beard|thick beard\b/.test(lower)) {
     setAttr('facialHair', 'heavy full beard');
@@ -138,18 +172,27 @@ function parseWithLocalNLP(text, previousAttributes = {}) {
     setAttr('facialHair', 'trimmed beard');
   }
 
-  // Glasses (including explicit removal commands)
-  if (/\b(no glasses|remove glasses|without glasses)\b/.test(lower)) {
+  // Glasses / Specs (negation checked first across glasses, specs, spectacles, eyewear, frames)
+  const eyewearNegated =
+    /\b(no|not wearing|without|remove|never|doesn't wear|does not wear|bare eyes|unobstructed eyes)\s*(?:\w+\s+){0,3}(glasses|specs|spectacles|eyewear|eyeglasses|frames|sunglasses)?\b/.test(
+      lower
+    ) &&
+    (/\b(no|not wearing|without|remove|never|doesn't wear|does not wear)\s+(?:\w+\s+){0,3}(glasses|specs|spectacles|eyewear|eyeglasses|frames|sunglasses)\b/.test(
+      lower
+    ) ||
+      /\bbare eyes\b/.test(lower));
+
+  if (eyewearNegated) {
     setAttr('glasses', 'none');
-  } else if (/\bthick.*black[- ]rimmed glasses|thick glasses\b/.test(lower)) {
+  } else if (/\bthick.*(black[- ]rimmed|dark[- ]rimmed)?\s*(glasses|specs|eyeglasses|frames)\b/.test(lower)) {
     setAttr('glasses', 'thick black-rimmed glasses');
-  } else if (/\bround glasses\b/.test(lower)) {
+  } else if (/\bround\s*(panto|wire|dark|charcoal)?\s*(glasses|specs|eyeglasses|frames)\b/.test(lower)) {
     setAttr('glasses', 'round glasses');
-  } else if (/\brectangular glasses|square glasses\b/.test(lower)) {
+  } else if (/\b(rectangular|square)\s*(glasses|specs|eyeglasses|frames)\b/.test(lower)) {
     setAttr('glasses', 'rectangular glasses');
   } else if (/\bsunglasses\b/.test(lower)) {
     setAttr('glasses', 'sunglasses');
-  } else if (/\bglasses|spectacles\b/.test(lower)) {
+  } else if (/\b(glasses|specs|spectacles|eyeglasses)\b/.test(lower)) {
     setAttr('glasses', 'wireframe glasses');
   }
 
@@ -289,11 +332,24 @@ export async function runForensicPromptAgents({
 
   // Agent 2: Prompt Condensation & Ethical Guardrail Check (from CRISYS.ipynb condense_prompt)
   const t1 = Date.now();
+  const hasGlasses =
+    Boolean(finalAttributes.glasses) &&
+    finalAttributes.glasses !== 'none' &&
+    !/\b(no|none|without|remove)\b/i.test(finalAttributes.glasses);
+
+  const lowerRaw = String(text || '').toLowerCase();
+  const clothingCue = /\bhoodie\b/.test(lowerRaw)
+    ? 'wearing zip-up hoodie'
+    : /\bjacket|coat\b/.test(lowerRaw)
+    ? 'wearing collared jacket'
+    : 'wearing neutral collared shirt';
+
   const parts = [
     finalAttributes.sketchType || 'ultra-natural black and white pencil forensic face portrait',
-    'front-facing mugshot style composite sketch on clean archival paper, detailed graphite shading',
+    'front-facing police composite sketch on clean archival white paper, detailed graphite shading',
     finalAttributes.gender !== 'unspecified' ? `${finalAttributes.gender} subject` : '',
     finalAttributes.ageGroup ? `age ${finalAttributes.ageGroup}` : '',
+    hasGlasses ? `clearly wearing ${finalAttributes.glasses}` : 'no glasses, bare unobstructed eyes, without eyeglasses',
     finalAttributes.ethnicity !== 'unspecified' ? `${finalAttributes.ethnicity} features` : '',
     finalAttributes.skinTone ? `${finalAttributes.skinTone} skin tone` : '',
     finalAttributes.faceType ? `${finalAttributes.faceType} face` : '',
@@ -303,9 +359,9 @@ export async function runForensicPromptAgents({
     finalAttributes.mouthType ? `${finalAttributes.mouthType} mouth` : '',
     finalAttributes.hairStyle ? `${finalAttributes.hairStyle} ${finalAttributes.hairColor || ''} hair`.trim() : '',
     finalAttributes.facialHair && finalAttributes.facialHair !== 'none' ? finalAttributes.facialHair : 'clean-shaven',
-    finalAttributes.glasses && finalAttributes.glasses !== 'none' ? `wearing ${finalAttributes.glasses}` : '',
     finalAttributes.expression ? `${finalAttributes.expression} expression` : '',
-    finalAttributes.misc && finalAttributes.misc !== 'none' ? finalAttributes.misc : ''
+    finalAttributes.misc && finalAttributes.misc !== 'none' ? finalAttributes.misc : '',
+    clothingCue
   ].filter(Boolean);
 
   // If user gave a rich narrative and overrides were sparse, append key phrasing for higher fidelity
@@ -433,12 +489,12 @@ export async function synthesizeCompositeImage({
 
       if (target === 'pollinations-flux') {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 11000);
+        const timer = setTimeout(() => controller.abort(), 20000);
         try {
           const encoded = encodeURIComponent(
             `${condensedPrompt}, police forensic composite drawing, monochrome graphite on white paper`
           );
-          const url = `https://image.pollinations.ai/prompt/${encoded}?width=768&height=896&nologo=true&seed=${seed}&model=flux`;
+          const url = `https://image.pollinations.ai/prompt/${encoded}?width=768&height=924&nologo=true&seed=${seed}&model=flux`;
           const resp = await fetch(url, { signal: controller.signal });
           const ctype = resp.headers.get('content-type') || '';
           if (resp.ok && ctype.startsWith('image/')) {

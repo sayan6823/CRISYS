@@ -167,7 +167,7 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
       setActiveChat(data.chat);
       setMessages(data.messages || []);
       setTitleDraft(data.chat.title);
-      setStructuredOverrides(data.chat.active_attributes || {});
+      setStructuredOverrides({});
     } catch (err) {
       setErrorBanner(err.message);
     }
@@ -274,7 +274,7 @@ export default function CompositeStudio({ settings, onUpdateSettings }) {
       });
 
       setMessages((prev) => [...prev, data.userMessage, data.assistantMessage]);
-      setStructuredOverrides(data.active_attributes || {});
+      setStructuredOverrides({});
       setPromptInput('');
       setActiveChat((prev) => (prev ? { ...prev, title: data.chatTitle, active_attributes: data.active_attributes } : prev));
       await loadChats(activeChatId);

@@ -18,33 +18,55 @@ function norm(val) {
 
 /**
  * OpenCV-equivalent RGB -> Graphite Pencil Sketch conversion using Sharp:
- * 1. Convert to grayscale
- * 2. Invert and apply Gaussian blur
- * 3. Color-dodge blend (gray / (255 - blurred) * 255)
- * 4. Normalize contrast for crisp forensic sketch lines
+ * 1. Resize & crop bottom margin (removes remote model corner badge)
+ * 2. Force true 1-channel b-w grayscale buffer (prevents multi-channel scanline striping)
+ * 3. Invert and apply Gaussian blur
+ * 4. Color-dodge blend (gray / (255 - blurred) * 255)
+ * 5. Normalize contrast for crisp forensic sketch lines
  */
 export async function applyPencilSketchFilter(inputBuffer) {
-  const base = sharp(inputBuffer).resize(768, 896, { fit: 'cover', position: 'attention' });
-  const grayBuf = await base.clone().grayscale().raw().toBuffer({ resolveWithObject: true });
-  const { width, height } = grayBuf.info;
+  const base = sharp(inputBuffer)
+    .rotate()
+    .resize(768, 924, { fit: 'cover', position: 'attention' })
+    .extract({ left: 0, top: 0, width: 768, height: 896 });
 
-  const blurredInvBuf = await sharp(grayBuf.data, { raw: { width, height, channels: 1 } })
-    .negate()
-    .blur(12)
+  const grayBuf = await base
+    .clone()
+    .removeAlpha()
+    .toColourspace('b-w')
     .raw()
-    .toBuffer();
+    .toBuffer({ resolveWithObject: true });
 
-  const src = grayBuf.data;
-  const inv = blurredInvBuf;
+  const { width, height, channels } = grayBuf.info;
+  let src = grayBuf.data;
+
+  // Guarantee 1-channel luminance buffer across all libvips/OS builds
+  if (channels !== 1) {
+    const mono = Buffer.alloc(width * height);
+    for (let p = 0; p < width * height; p++) {
+      const idx = p * channels;
+      mono[p] = Math.round(0.299 * src[idx] + 0.587 * src[idx + 1] + 0.114 * src[idx + 2]);
+    }
+    src = mono;
+  }
+
+  const blurredInvBuf = await sharp(src, { raw: { width, height, channels: 1 } })
+    .negate()
+    .blur(14)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const inv = blurredInvBuf.data;
+  const invChannels = blurredInvBuf.info.channels;
   const out = Buffer.alloc(width * height);
 
-  for (let i = 0; i < src.length; i++) {
+  for (let i = 0; i < width * height; i++) {
     const g = src[i];
-    const b = inv[i];
+    const b = inv[i * invChannels];
     const denom = Math.max(1, 255 - b);
     let dodged = Math.min(255, Math.round((g * 255) / denom));
     // Subtle archival contrast curve so midtones look like graphite strokes
-    dodged = Math.max(16, Math.min(248, Math.round(Math.pow(dodged / 255, 1.35) * 246)));
+    dodged = Math.max(18, Math.min(249, Math.round(Math.pow(dodged / 255, 1.3) * 247)));
     out[i] = dodged;
   }
 
@@ -447,9 +469,14 @@ export async function renderForensicSketchPng(attributes = {}, seed = 104729, op
     `;
   }
 
-  // Glasses
+  // Glasses — strictly render ONLY when positive eyewear descriptor is present
   let glassesSvg = '';
-  if (glasses && !glasses.includes('none') && !glasses.includes('no ')) {
+  const hasGlasses =
+    Boolean(glasses) &&
+    !['none', 'no', 'null', 'undefined', 'n/a'].includes(glasses) &&
+    !/\b(no|none|without|remove|bare)\b/.test(glasses);
+
+  if (hasGlasses) {
     const isRound = glasses.includes('round');
     const isThick = glasses.includes('thick') || glasses.includes('black');
     const isDark = glasses.includes('sun');
